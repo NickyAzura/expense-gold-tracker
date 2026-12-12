@@ -1293,7 +1293,7 @@
       <b>Read from your receipt. Check the values before saving.</b>
       <ul>
         ${item('Total', s.amount != null ? rm(s.amount) : '', 'not found, please enter it')}
-        ${item('Date', s.date ? longDate(s.date) : '', 'not found, set to today')}
+        ${item('Date', s.date ? longDate(s.date) : '', 'no reliable date found, set to today')}
         ${item('Merchant', s.merchant, 'not found')}
       </ul>
       <details class="scan-details"><summary>View receipt and scanned text</summary>
@@ -1346,37 +1346,54 @@
     });
 
     // ---- date ----
+    // Accepted formats (day first, 4-digit year): DD-MM-YYYY, DD/MM/YYYY (or DD.MM.YYYY),
+    // and "12 Dec 2026" (or "12-Dec-2026", Malay month names too). The date must be within
+    // the last 3 years and at most 3 days ahead. Dates on address lines, or glued to other
+    // digits (unit numbers, reference codes), are ignored. Dates after a label such as
+    // "Order Time", "Date", "Paid", "Payment Time" or "Tarikh" are preferred.
+    const MONTH_WORD = /^(jan(uary|uari)?|feb(ruary|ruari)?|mar(ch)?|mac|apr(il)?|may|mei|june?|jul(y|ai)?|aug(ust)?|ogos|sep(t|tember)?|oct(ober)?|okt(ober)?|nov(ember)?|dec(ember)?|dis(ember)?)$/i;
     const MONTHS = { jan: 1, feb: 2, mar: 3, mac: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
+    const DAY_MS = 86400000;
     const [ty, tm, td] = today.split('-').map(Number);
-    const todayNum = ty * 10000 + tm * 100 + td;
-    const fullYear = y => (y < 100 ? 2000 + y : y);
-    const valid = (y, m, d) => y >= 2000 && y <= ty + 1 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate()
-      && y * 10000 + m * 100 + d <= todayNum + 1;
-    const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
-    const dateIn = line => {
-      let m;
-      if ((m = line.match(/(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/))) {
-        const [y, mo, d] = [+m[1], +m[2], +m[3]];
-        if (valid(y, mo, d)) return iso(y, mo, d);
-      }
-      if ((m = line.match(/(?<![\d.])(\d{1,2})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?(\d{4}|\d{2})(?![\d.])/))) {
-        const y = fullYear(+m[3]);
-        const [a, b] = [+m[1], +m[2]];              // Malaysia writes day first
-        if (valid(y, b, a)) return iso(y, b, a);
-        if (valid(y, a, b)) return iso(y, a, b);
-      }
-      if ((m = line.match(/(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]*([A-Za-z]{3,9})[\s\-/.,']*(\d{4}|\d{2})(?!\d)/))) {
-        const mo = MONTHS[m[2].slice(0, 3).toLowerCase()], y = fullYear(+m[3]);
-        if (mo && valid(y, mo, +m[1])) return iso(y, mo, +m[1]);
-      }
-      if ((m = line.match(/\b([A-Za-z]{3,9})[\s.]*(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})(?!\d)/))) {
-        const mo = MONTHS[m[1].slice(0, 3).toLowerCase()];
-        if (mo && valid(+m[3], mo, +m[2])) return iso(+m[3], mo, +m[2]);
-      }
-      return null;
+    const earliest = Date.UTC(ty - 3, tm - 1, td);
+    const latest = Date.UTC(ty, tm - 1, td) + 3 * DAY_MS;
+    const valid = (y, m, d) => {
+      if (m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return false;
+      const t = Date.UTC(y, m - 1, d);
+      return t >= earliest && t <= latest;
     };
-    const dated = lines.map(l => ({ l, d: dateIn(l) })).filter(x => x.d);
-    const date = (dated.find(x => /date|tarikh|tkh/i.test(x.l)) || dated[0])?.d || null;
+    const ADDRESS_LINE = /\b(apartments?|apt|jalan|jln|lorong|lrg|taman|tmn|no|unit|block|blok|blk|road|rd|street|st|lane|avenue|ave|lot|level|lvl|floor|flr|tingkat|aras|condo\w*|kondominium|residen\w*|pangsapuri|flat|persiaran|lebuh\w*|bangunan|building|tower|menara|plaza|wisma|seksyen|section|kampung|kg|bandar|poskod|postcode|kuala lumpur|selangor|johor|penang|pulau pinang|perak|sabah|sarawak|melaka|kedah|pahang|negeri sembilan|terengganu|kelantan|perlis|putrajaya|labuan)\b|(?<!\d)\d{5}(?!\d)/i;
+    const DATE_LABEL = /\b(order\s*(time|date)|payment\s*(time|date)|paid(\s*(on|at|time|date))?|transaction\s*(time|date)|trans\.?\s*(time|date)|date|tarikh|tkh)\b\s*[:.\-]?/i;
+    // Not preceded by a digit or separator; not followed by a letter, digit, or separator + digit.
+    const NUMERIC_DATE = /(?<![\d\-/.])(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?![\p{L}\d]|[-/.]\d)/gu;
+    const NAMED_DATE = /(?<![\d\-/.])(\d{1,2})[ -]([A-Za-z]{3,9})\.?[ ,-]+(\d{4})(?![\p{L}\d]|[-/.]\d)/gu;
+
+    const datesIn = text => {
+      if (ADDRESS_LINE.test(text)) return [];
+      const found = [];
+      for (const m of text.matchAll(NUMERIC_DATE)) {
+        const [d, mo, y] = [+m[1], +m[3], +m[4]];
+        if (valid(y, mo, d)) found.push({ at: m.index, date: `${y}-${pad(mo)}-${pad(d)}` });
+      }
+      for (const m of text.matchAll(NAMED_DATE)) {
+        if (!MONTH_WORD.test(m[2])) continue;
+        const [d, mo, y] = [+m[1], MONTHS[m[2].slice(0, 3).toLowerCase()], +m[3]];
+        if (valid(y, mo, d)) found.push({ at: m.index, date: `${y}-${pad(mo)}-${pad(d)}` });
+      }
+      return found.sort((a, b) => a.at - b.at).map(f => f.date);
+    };
+
+    let labelledDate = null;
+    for (let i = 0; i < lines.length && !labelledDate; i++) {
+      const label = lines[i].match(DATE_LABEL);
+      if (!label) continue;
+      const after = lines[i].slice(label.index + label[0].length);
+      // Only the text after the label counts ("Receipt No: 12  Date: 05/12/2026").
+      labelledDate = datesIn(after)[0] || null;
+      // A label alone on its line: the date is on the next line.
+      if (!labelledDate && !/[\p{L}\d]/u.test(after) && lines[i + 1]) labelledDate = datesIn(lines[i + 1])[0] || null;
+    }
+    const date = labelledDate || lines.map(l => datesIn(l)[0]).find(Boolean) || null;
 
     // ---- merchant: the first name-like line at the top ----
     const SKIP = /receipt|resit|invoice|invois|tax|cashier|counter|date|tarikh|time|masa|tel\b|phone|fax|www|http|@|\.com|\bgst\b|\bsst\b|reg\b|no\s*[.:]|\b\d{5}\b|table|order|welcome|selamat|thank|t[o0]tal|jumlah|amount|rounding/i;
