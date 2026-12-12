@@ -203,7 +203,7 @@
     -webkit-backdrop-filter: saturate(1.6) blur(14px);
     border-top: 1px solid var(--border);
   }
-  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(3, 1fr); }
+  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
   .tabbar button {
     height: var(--tabbar); border: 0; background: none; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -270,6 +270,9 @@
   .seg span { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 46px; border-radius: 10px; font-weight: 650; color: var(--muted); }
   .seg input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
   .seg input:focus-visible + span { outline: 2px solid var(--gold); }
+  .seg.three { grid-template-columns: repeat(3, 1fr); }
+  .seg.metric { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
+  .seg.metric span { min-height: 40px; font-size: 13px; }
 
   .calc {
     margin-top: 16px; background: var(--gold-soft); border-radius: 14px; padding: 12px 14px;
@@ -334,6 +337,33 @@
   }
   .field-hint { font-size: 14px; margin: 6px 2px 0; color: var(--muted); }
   .field-hint.warn { color: var(--danger); font-weight: 600; }
+
+  /* ---------- Summary ---------- */
+  .month-switch { width: max-content; margin: 0 auto 12px; }
+  .month-switch span { min-width: 150px; }
+  .sum { display: grid; grid-template-columns: 1fr auto; gap: 7px 12px; align-items: baseline; }
+  .sum .h { font-weight: 700; }
+  .sum .d { color: var(--muted); font-size: 14px; padding-left: 14px; }
+  .sum .left { border-top: 1px solid var(--border); padding-top: 9px; margin-top: 2px; font-weight: 800; font-size: 17px; }
+  .sum .hint { grid-column: 1 / -1; font-size: 13px; color: var(--muted); padding-left: 14px; margin-top: -4px; }
+  .up { color: #16a34a; }
+  @media (prefers-color-scheme: dark) { .up { color: #4ade80; } }
+  .down { color: var(--danger); }
+  .chart-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+  .chart-head b { color: var(--text); }
+  .trend { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; }
+  .tcol { border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; border-radius: 8px; }
+  .tcol:active { background: var(--surface-2); }
+  .tcol .plot { position: relative; display: block; width: 100%; }
+  .tcol .zero { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
+  .tcol .tb { position: absolute; left: 50%; transform: translateX(-50%); width: 72%; max-width: 22px; background: var(--gold); border-radius: 4px 4px 0 0; opacity: .45; }
+  .tcol .tb.neg { background: var(--danger); border-radius: 0 0 4px 4px; }
+  .tcol.sel .tb { opacity: 1; }
+  .tcol .m { font-size: 11px; color: var(--muted); }
+  .tcol.sel .m { color: var(--text); font-weight: 800; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .acct { font-weight: 800; font-size: 12px; color: #fff; background: var(--c); }
+  .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
 </style>
 </head>
 <body>
@@ -350,6 +380,7 @@
 <main>
   <section class="view" id="view-expenses"></section>
   <section class="view" id="view-gold" hidden></section>
+  <section class="view" id="view-summary" hidden></section>
   <section class="view" id="view-data" hidden></section>
 </main>
 
@@ -367,6 +398,10 @@
     <button type="button" data-action="tab" data-view="gold">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M2.5 20h19M4 20l1.8-5h5.4L13 20M11 20l1.8-5h5.4L20 20M7.5 15l1.8-5h5.4l1.8 5"/></svg>
       Gold
+    </button>
+    <button type="button" data-action="tab" data-view="summary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/></svg>
+      Summary
     </button>
     <button type="button" data-action="tab" data-view="data">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
@@ -398,6 +433,22 @@
   const DEFAULT_PURITY = '916';
 
   const GOLD_TYPES = { jewelry: { label: 'Jewelry', icon: '💍' }, bar: { label: 'Bar', icon: '🪙' } };
+  // The tag decides which monthly total a purchase counts toward. New purchases default by type.
+  const GOLD_TAGS = { spending: { label: 'Spending', hint: 'jewelry you wear' }, saving: { label: 'Saving', hint: 'bars you hold' } };
+  const defaultTag = type => (type === 'bar' ? 'saving' : 'spending');
+
+  const INCOME_TYPES = {
+    salary:    { label: 'Net salary', icon: '💼' },
+    freelance: { label: 'Freelance',  icon: '💻' },
+    other:     { label: 'Other',      icon: '💰' },
+  };
+  const ACCOUNTS = [
+    { id: 'rhb',     name: 'RHB',     short: 'RHB', color: '#1d4ed8' },
+    { id: 'maybank', name: 'Maybank', short: 'MBB', color: '#ca8a04' },
+    { id: 'asb',     name: 'ASB',     short: 'ASB', color: '#15803d' },
+  ];
+  const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
+  const VIEWS = ['expenses', 'gold', 'summary', 'data'];
 
   const DEFAULT_CATEGORIES = [
     { id: 'food',      name: 'Food & Drinks', icon: '🍜', color: '#f97316' },
@@ -427,6 +478,10 @@
   const yearOf = iso => Number(iso.slice(0, 4));
   const monthIdx = iso => Number(iso.slice(5, 7)) - 1;
   const isISODate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const isMonth = s => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+  const monthKey = (y, m0) => `${y}-${pad(m0 + 1)}`;
+  const monthLong = ym => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1).toLocaleDateString('en-MY', { month: 'long', year: 'numeric' });
+  const monthShort = ym => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
   const round = (n, dp) => Math.round(n * 10 ** dp) / 10 ** dp;
   const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
@@ -435,6 +490,8 @@
   const rm = n => rmFmt.format(n || 0);
   const gFmt = new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
   const grams = n => `${gFmt.format(n || 0)} g`;
+  const srm = n => (n > 0.004 ? '+' : n < -0.004 ? '−' : '') + rm(Math.abs(n));   // signed amount
+  const signCls = n => (n > 0.004 ? 'up' : n < -0.004 ? 'down' : '');
 
   function parseNum(v) {
     let s = String(v ?? '').trim().replace(/\s|RM/gi, '');
@@ -457,7 +514,10 @@
 
   /* ================= State & storage ================= */
   function defaultState() {
-    return { version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [], deleted: {} };
+    return {
+      version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
+      income: [], balances: [], crypto: [], cryptoValue: null, deleted: {},
+    };
   }
 
   function normalize(raw) {
@@ -494,6 +554,7 @@
         id: String(t.id || uid()), date: t.date, weight: round(t.weight, 3),
         purity: PURITIES.some(p => p.id === t.purity) ? t.purity : DEFAULT_PURITY,
         type: t.type === 'bar' ? 'bar' : 'jewelry',
+        tag: t.tag in GOLD_TAGS ? t.tag : defaultTag(t.type === 'bar' ? 'bar' : 'jewelry'),
         price: round(t.price, 2), making: Number.isFinite(t.making) && t.making > 0 ? round(t.making, 2) : 0,
         item: String(t.item || '').slice(0, 60), createdAt: Number(t.createdAt) || 0, updatedAt: Number(t.updatedAt) || 0,
       }));
@@ -504,7 +565,43 @@
       for (const [id, at] of Object.entries(raw.deleted)) if (Number.isFinite(at)) deleted[id] = at;
     }
 
-    return { version: 1, categories, expenses, gold, deleted };
+    const stampOf = x => Number(x.updatedAt) || Number(x.createdAt) || 0;
+    const income = (Array.isArray(raw.income) ? raw.income : [])
+      .filter(x => x && isMonth(x.month) && Number.isFinite(x.amount) && x.amount > 0)
+      .map(x => ({
+        id: String(x.id || uid()), month: x.month, amount: round(x.amount, 2),
+        type: x.type in INCOME_TYPES ? x.type : 'other', name: String(x.name || '').slice(0, 60),
+        createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+      }));
+
+    // One balance per account per month. The ID is derived from both, so two devices that enter
+    // the same month merge into one entry (the newest wins) instead of duplicating it.
+    const balanceMap = new Map();
+    for (const x of Array.isArray(raw.balances) ? raw.balances : []) {
+      if (!x || !ACCOUNTS.some(a => a.id === x.account) || !isMonth(x.month) || !Number.isFinite(x.balance)) continue;
+      const b = {
+        id: `bal-${x.account}-${x.month}`, account: x.account, month: x.month, balance: round(x.balance, 2),
+        createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+      };
+      const prev = balanceMap.get(b.id);
+      if (!prev || stampOf(b) >= stampOf(prev)) balanceMap.set(b.id, b);
+    }
+    const balances = [...balanceMap.values()];
+
+    const crypto = (Array.isArray(raw.crypto) ? raw.crypto : [])
+      .filter(x => x && isISODate(x.date) && Number.isFinite(x.cost) && x.cost > 0)
+      .map(x => ({
+        id: String(x.id || uid()), date: x.date, cost: round(x.cost, 2), coin: String(x.coin || '').slice(0, 30),
+        createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+      }));
+
+    // The crypto bucket's current value, entered by hand. value: null means "not set".
+    const cv = raw.cryptoValue;
+    const cryptoValue = cv && typeof cv === 'object' && (cv.value === null || (Number.isFinite(cv.value) && cv.value >= 0))
+      ? { value: cv.value === null ? null : round(cv.value, 2), date: isISODate(cv.date) ? cv.date : null, updatedAt: Number(cv.updatedAt) || 0 }
+      : null;
+
+    return { version: 1, categories, expenses, gold, income, balances, crypto, cryptoValue, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -525,6 +622,10 @@
       categories: pick(a.categories, b.categories),
       expenses: pick(a.expenses, b.expenses),
       gold: pick(a.gold, b.gold),
+      income: pick(a.income, b.income),
+      balances: pick(a.balances, b.balances),
+      crypto: pick(a.crypto, b.crypto),
+      cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
     });
   }
 
@@ -560,7 +661,9 @@
 
   let state = load();
   const ui = {
-    view: ['expenses', 'gold', 'data'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
+    view: VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
+    month: new Date().getMonth(),   // month shown in the summary (0–11)
+    metric: 'left',                 // what the yearly trend chart plots
     year: new Date().getFullYear(),
     catFilter: null,
     lastCategory: null,
@@ -571,18 +674,19 @@
 
   /* ================= Rendering ================= */
   function render() {
-    for (const v of ['expenses', 'gold', 'data']) $(`#view-${v}`).hidden = v !== ui.view;
+    for (const v of VIEWS) $(`#view-${v}`).hidden = v !== ui.view;
     document.querySelectorAll('.tabbar button').forEach(b => {
       if (b.dataset.view === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', data: 'Settings' }[ui.view];
+    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', summary: 'Summary', data: 'Settings' }[ui.view];
     $('#yearSwitch').style.visibility = ui.view === 'data' ? 'hidden' : 'visible';
     $('#yearLabel').textContent = ui.year;
     $('#fab').hidden = ui.view === 'data';
-    $('#fabLabel').textContent = ui.view === 'gold' ? 'Gold' : 'Expense';
+    $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income' }[ui.view] || 'Expense';
 
     if (ui.view === 'expenses') renderExpenses();
     else if (ui.view === 'gold') renderGold();
+    else if (ui.view === 'summary') renderSummary();
     else renderData();
   }
 
@@ -679,15 +783,15 @@
     const yearList = state.gold.filter(t => yearOf(t.date) === ui.year).sort(byNewest);
     const y = goldSummary(yearList);
     const all = goldSummary(state.gold);
-    const byType = type => goldSummary(yearList.filter(t => t.type === type));
-    const jw = byType('jewelry'), bar = byType('bar');
+    const byTag = tag => goldSummary(yearList.filter(t => t.tag === tag));
+    const saving = byTag('saving'), spending = byTag('spending');
     const perPure = y.pure ? y.total / y.pure : 0;
 
-    const typeStat = (key, s) => `
+    const tagStat = (key, s) => `
       <div class="stat">
-        <div class="k">${GOLD_TYPES[key].icon} ${GOLD_TYPES[key].label} · ${s.count}</div>
-        <div class="v num">${grams(s.pure)}</div>
-        <div class="s num">${rm(s.total)}</div>
+        <div class="k">${GOLD_TAGS[key].label} · ${s.count}</div>
+        <div class="v num">${rm(s.total)}</div>
+        <div class="s num">${grams(s.pure)} pure · ${GOLD_TAGS[key].hint}</div>
       </div>`;
 
     $('#view-gold').innerHTML = `
@@ -702,8 +806,8 @@
           <div class="stat"><div class="k">Cost per pure gram</div><div class="v num">${rm(perPure)}</div><div class="s">incl. making charges</div></div>
           <div class="stat"><div class="k">Price paid</div><div class="v num">${rm(y.price)}</div></div>
           <div class="stat"><div class="k">Making charges</div><div class="v num">${rm(y.making)}</div></div>
-          ${typeStat('jewelry', jw)}
-          ${typeStat('bar', bar)}
+          ${tagStat('saving', saving)}
+          ${tagStat('spending', spending)}
         </div>
         <div class="section-title"><span>Purchases in ${ui.year}</span></div>
         <div class="card list">${yearList.map(goldRow).join('')}</div>
@@ -723,7 +827,7 @@
     return `<button type="button" class="row" data-action="edit-gold" data-id="${esc(t.id)}">
       <span class="avatar goldav" aria-hidden="true">${esc(p.id)}</span>
       <span class="row-main">
-        <span class="row-title">${esc(t.item || GOLD_TYPES[t.type].label)} <span class="chip-tag">${GOLD_TYPES[t.type].label}</span></span>
+        <span class="row-title">${esc(t.item || GOLD_TYPES[t.type].label)} <span class="chip-tag">${GOLD_TYPES[t.type].label}</span> <span class="chip-tag ${t.tag}">${GOLD_TAGS[t.tag].label}</span></span>
         <span class="row-sub num">${esc(dateLabel(t.date))} · ${grams(t.weight)} · <b>${grams(pureGrams(t))} pure</b></span>
       </span>
       <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}</span>
@@ -765,7 +869,168 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.1<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.2<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} bank balances · ${state.crypto.length} crypto purchases</p>`;
+  }
+
+  /* ================= Monthly summary ================= */
+  const inMonth = (iso, ym) => iso.slice(0, 7) === ym;
+  const accountById = id => ACCOUNTS.find(a => a.id === id);
+  const balanceOf = (account, ym) => state.balances.find(b => b.account === account && b.month === ym) || null;
+  // The latest balance entered for this account before the given month.
+  const previousBalance = (account, ym) => state.balances
+    .filter(b => b.account === account && b.month < ym)
+    .reduce((best, b) => (!best || b.month > best.month ? b : best), null);
+
+  function monthSummary(ym) {
+    const income = sum(state.income.filter(x => x.month === ym), x => x.amount);
+    const expenses = sum(state.expenses.filter(x => inMonth(x.date, ym)), x => x.amount);
+    const goldMonth = state.gold.filter(t => inMonth(t.date, ym));
+    const goldSpending = sum(goldMonth.filter(t => t.tag === 'spending'), goldTotal);
+    const goldSaving = sum(goldMonth.filter(t => t.tag === 'saving'), goldTotal);
+    const crypto = sum(state.crypto.filter(x => inMonth(x.date, ym)), x => x.cost);
+    // Bank change: this month's balance minus the last one entered before it, per account.
+    // An account counts only when both balances exist.
+    const accounts = ACCOUNTS.map(a => {
+      const cur = balanceOf(a.id, ym), prev = previousBalance(a.id, ym);
+      return { ...a, cur, prev, change: cur && prev ? cur.balance - prev.balance : 0 };
+    });
+    const bank = sum(accounts, a => a.change);
+    const spending = expenses + goldSpending;
+    const saving = bank + goldSaving + crypto;
+    return { ym, income, expenses, goldSpending, goldSaving, crypto, bank, accounts, spending, saving, left: income - spending - saving };
+  }
+
+  const PLOT_H = 92;
+  function trendChart(values, sel) {
+    const maxPos = Math.max(0, ...values), maxNeg = Math.max(0, ...values.map(v => -v));
+    const range = maxPos + maxNeg;
+    const zero = range ? (PLOT_H * maxPos) / range : PLOT_H;
+    return `<div class="trend">${values.map((v, i) => {
+      const h = range && Math.abs(v) > 0.004 ? Math.max(3, (Math.abs(v) / range) * PLOT_H) : 0;
+      const pos = v >= 0 ? `top:${zero - h}px` : `top:${zero}px`;
+      return `<button type="button" class="tcol ${i === sel ? 'sel' : ''}" data-action="pick-month" data-month="${i}"
+          aria-pressed="${i === sel}" aria-label="${esc(MONTHS[i])}: ${esc(srm(v))}" title="${esc(MONTHS[i])}: ${esc(rm(v))}">
+        <span class="plot" style="height:${PLOT_H}px"><span class="zero" style="top:${zero}px"></span>
+          ${h ? `<span class="tb ${v < 0 ? 'neg' : ''}" style="${pos};height:${h}px"></span>` : ''}</span>
+        <span class="m">${esc(MONTHS[i][0])}</span>
+      </button>`;
+    }).join('')}</div>`;
+  }
+
+  function renderSummary() {
+    const ym = monthKey(ui.year, ui.month);
+    const s = monthSummary(ym);
+    const year = MONTHS.map((_, i) => monthSummary(monthKey(ui.year, i)));
+    const values = year.map(m => m[ui.metric]);
+    const yearTotal = sum(values, v => v);
+    const mon = MONTHS[ui.month];
+
+    const missing = s.accounts.filter(a => !a.cur).map(a => a.name);
+    const firsts = s.accounts.filter(a => a.cur && !a.prev).map(a => a.name);
+    const bankHint = [
+      missing.length ? `No ${mon} balance yet for ${missing.join(', ')}.` : '',
+      firsts.length ? `${firsts.join(', ')}: first balance entered, so no change counted.` : '',
+    ].filter(Boolean).join(' ');
+
+    const line = (label, v, cls = 'd', signed = false) =>
+      `<span class="${cls}">${label}</span><span class="${cls} num ${signed ? signCls(v) : ''}">${signed ? srm(v) : rm(v)}</span>`;
+
+    const incomeList = state.income.filter(x => x.month === ym).sort((a, b) => b.amount - a.amount);
+    const cryptoYear = state.crypto.filter(x => yearOf(x.date) === ui.year).sort(byNewest);
+    const cost = sum(state.crypto, x => x.cost);
+    const cv = state.cryptoValue?.value ?? null;
+    const gain = cv == null ? null : cv - cost;
+
+    $('#view-summary').innerHTML = `
+      <div class="year-switch month-switch" role="group" aria-label="Month">
+        <button type="button" data-action="month-prev" aria-label="Previous month">‹</button>
+        <span>${esc(monthLong(ym))}</span>
+        <button type="button" data-action="month-next" aria-label="Next month">›</button>
+      </div>
+      <div class="card hero">
+        <div class="label">Left over in ${esc(mon)}</div>
+        <div class="value num">${s.left < -0.004 ? '−' : ''}${rm(Math.abs(s.left))}</div>
+        <div class="sub">Income − spending − saving</div>
+      </div>
+      <div class="card sum">
+        ${line('Income', s.income, 'h')}
+        ${line('Spending', s.spending, 'h')}
+        ${line('Expenses', s.expenses)}
+        ${line('Gold (spending)', s.goldSpending)}
+        ${line('Saving', s.saving, 'h')}
+        ${line('Bank balances change', s.bank, 'd', true)}
+        ${bankHint ? `<span class="hint">${esc(bankHint)}</span>` : ''}
+        ${line('Gold (saving)', s.goldSaving)}
+        ${line('Crypto', s.crypto)}
+        <span class="left">Left over</span><span class="left num ${signCls(s.left)}">${srm(s.left)}</span>
+      </div>
+
+      <div class="section-title"><span>${ui.year} by month</span></div>
+      <div class="card">
+        <div class="seg metric" role="group" aria-label="Chart shows">
+          ${Object.entries(METRICS).map(([k, v]) => `
+            <label><input type="radio" name="metric" value="${k}" data-action="metric" ${ui.metric === k ? 'checked' : ''}><span>${v}</span></label>`).join('')}
+        </div>
+        <div class="chart-head"><span>${esc(mon)}: <b class="num">${srm(values[ui.month])}</b></span><span>Year: <b class="num">${srm(yearTotal)}</b></span></div>
+        ${trendChart(values, ui.month)}
+      </div>
+
+      <div class="section-title"><span>Income · ${esc(mon)}</span><button type="button" data-action="add-income">+ Add</button></div>
+      ${incomeList.length ? `<div class="card list">${incomeList.map(incomeRow).join('')}</div>`
+        : `<div class="card empty" style="padding:20px 16px">No income logged for ${esc(monthLong(ym))}.</div>`}
+
+      <div class="section-title"><span>Bank balances · ${esc(mon)}</span></div>
+      <div class="card list">${s.accounts.map(a => `
+        <button type="button" class="row" data-action="edit-balance" data-account="${a.id}">
+          <span class="avatar acct" style="--c:${a.color}" aria-hidden="true">${a.short}</span>
+          <span class="row-main">
+            <span class="row-title">${esc(a.name)}</span>
+            <span class="row-sub num">${!a.cur ? 'Tap to enter balance'
+              : a.prev ? `<span class="${signCls(a.change)}">${srm(a.change)}</span> vs ${esc(a.prev.month.slice(0, 4) === ym.slice(0, 4) ? MONTHS[Number(a.prev.month.slice(5, 7)) - 1] : monthShort(a.prev.month))}` : 'First balance entered'}</span>
+          </span>
+          <span class="row-amt num">${a.cur ? rm(a.cur.balance) : '–'}</span>
+        </button>`).join('')}
+      </div>
+
+      <div class="section-title"><span>Crypto savings</span><button type="button" data-action="add-crypto">+ Add</button></div>
+      <div class="stats" style="margin-bottom:0">
+        <div class="stat"><div class="k">Cost basis</div><div class="v num">${rm(cost)}</div><div class="s">${state.crypto.length} ${state.crypto.length === 1 ? 'purchase' : 'purchases'}, all years</div></div>
+        <div class="stat"><div class="k">Current value</div><div class="v num">${cv == null ? '–' : rm(cv)}</div>
+          <div class="s num">${gain == null ? 'Not set yet' : `<span class="${signCls(gain)}">${srm(gain)}${cost ? ` (${gain >= 0 ? '+' : '−'}${Math.abs((gain / cost) * 100).toFixed(1)}%)` : ''}</span>`}</div></div>
+      </div>
+      <div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="crypto-value">Update value</button><button type="button" class="btn" data-action="add-crypto">+ Purchase</button></div>
+      ${state.cryptoValue?.date && cv != null ? `<p class="note" style="margin:-6px 4px 14px">Value last updated ${esc(dateLabel(state.cryptoValue.date))} ${esc(state.cryptoValue.date.slice(0, 4))}.</p>` : ''}
+      ${cryptoYear.length ? `<div class="card list">${cryptoYear.map(cryptoRow).join('')}</div>` : ''}`;
+  }
+
+  function incomeRow(x) {
+    const t = INCOME_TYPES[x.type];
+    return `<button type="button" class="row" data-action="edit-income" data-id="${esc(x.id)}">
+      <span class="avatar" style="--c:#16a34a" aria-hidden="true">${t.icon}</span>
+      <span class="row-main">
+        <span class="row-title">${esc(x.name || t.label)}</span>
+        <span class="row-sub">${esc(t.label)}</span>
+      </span>
+      <span class="row-amt num">${rm(x.amount)}</span>
+    </button>`;
+  }
+
+  function cryptoRow(x) {
+    return `<button type="button" class="row" data-action="edit-crypto" data-id="${esc(x.id)}">
+      <span class="avatar" style="--c:#f59e0b" aria-hidden="true">₿</span>
+      <span class="row-main">
+        <span class="row-title">${esc(x.coin || 'Crypto purchase')}</span>
+        <span class="row-sub">${esc(dateLabel(x.date))}</span>
+      </span>
+      <span class="row-amt num">${rm(x.cost)}</span>
+    </button>`;
+  }
+
+  function shiftMonth(delta) {
+    const m = ui.month + delta;
+    ui.year += Math.floor(m / 12);
+    ui.month = ((m % 12) + 12) % 12;
+    render();
   }
 
   /* ================= Sheets (forms) ================= */
@@ -860,7 +1125,9 @@
   }
 
   function openGoldSheet(existing) {
-    const t = existing || { date: defaultDateForYear(), type: 'jewelry', item: '', weight: '', purity: DEFAULT_PURITY, price: '', making: '' };
+    const t = existing || { date: defaultDateForYear(), type: 'jewelry', tag: 'spending', item: '', weight: '', purity: DEFAULT_PURITY, price: '', making: '' };
+    // The tag follows the type (jewelry → spending, bar → saving) until the user picks one.
+    let tagChosen = !!existing && existing.tag !== defaultTag(existing.type);
     const num = (v, dp) => (v === '' || v == null ? '' : Number(v).toFixed(dp));
     const body = `
       <div class="field"><span class="lbl">Type</span>
@@ -868,6 +1135,13 @@
           ${Object.entries(GOLD_TYPES).map(([k, v]) => `
             <label><input type="radio" name="type" value="${k}" ${t.type === k ? 'checked' : ''}><span>${v.icon} ${v.label}</span></label>`).join('')}
         </div>
+      </div>
+      <div class="field"><span class="lbl">Counts toward</span>
+        <div class="seg">
+          ${Object.entries(GOLD_TAGS).map(([k, v]) => `
+            <label><input type="radio" name="tag" value="${k}" ${t.tag === k ? 'checked' : ''}><span>${v.label}</span></label>`).join('')}
+        </div>
+        <p class="field-hint" id="tagHint"></p>
       </div>
       <label class="field"><span class="lbl">Item (optional)</span>
         <input name="item" maxlength="60" placeholder="e.g. Bangle, 10 g bar" value="${esc(t.item)}" autocomplete="off"></label>
@@ -886,8 +1160,17 @@
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(t.date)}" required></label>
       <div class="calc num" id="goldCalc" aria-live="polite"></div>`;
 
-    const updateCalc = () => {
+    const updateCalc = e => {
       const f = sheetForm.elements;
+      if (e?.target?.name === 'tag') tagChosen = true;
+      if (!tagChosen) {
+        const want = defaultTag(sheetForm.querySelector('input[name="type"]:checked')?.value);
+        sheetForm.querySelector(`input[name="tag"][value="${want}"]`).checked = true;
+      }
+      const tag = sheetForm.querySelector('input[name="tag"]:checked')?.value || 'spending';
+      $('#tagHint').textContent = tag === 'saving'
+        ? 'Saving: counts toward your monthly saving (like bars you hold).'
+        : 'Spending: counts toward your monthly spending (like jewelry you wear).';
       const w = parseNum(f.namedItem('weight').value), pr = parseNum(f.namedItem('price').value), mk = parseNum(f.namedItem('making').value) || 0;
       const p = purity(f.namedItem('purity').value);
       const pure = w > 0 ? w * p.factor : 0;
@@ -906,6 +1189,7 @@
       const date = String(fd.get('date') || '');
       const p = String(fd.get('purity'));
       const type = fd.get('type') === 'bar' ? 'bar' : 'jewelry';
+      const tag = fd.get('tag') in GOLD_TAGS ? String(fd.get('tag')) : defaultTag(type);
       if (!(weight > 0)) return 'Enter the weight in grams.';
       if (!(price >= 0) || String(fd.get('price') || '').trim() === '') return 'Enter the price paid in RM.';
       if (!(making >= 0)) return 'Making charge must be a number (or leave it empty).';
@@ -913,7 +1197,7 @@
       if (!PURITIES.some(x => x.id === p)) return 'Pick a purity.';
       const item = String(fd.get('item') || '').trim().slice(0, 60);
 
-      const rec = { weight, price, making, date, purity: p, type, item };
+      const rec = { weight, price, making, date, purity: p, type, tag, item };
       const now = Date.now();
       const target = existing && state.gold.find(v => v.id === existing.id);
       if (target) Object.assign(target, rec, { updatedAt: now });
@@ -923,6 +1207,153 @@
       render();
       toast(existing ? 'Purchase updated' : `Saved ${grams(weight * purity(p).factor)} pure gold`);
     }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-gold', deleteId: existing.id } : {}) });
+  }
+
+  // Month picker: two selects (input type="month" isn't supported everywhere).
+  function monthFieldHtml(ym) {
+    const y = Number(ym.slice(0, 4)), now = new Date().getFullYear();
+    const years = [];
+    for (let v = Math.min(y, now) - 5; v <= Math.max(y, now) + 1; v++) years.push(v);
+    return `<div class="two">
+      <label class="field"><span class="lbl">Month</span><select name="month-m">${MONTHS.map((m, i) =>
+        `<option value="${i + 1}" ${i + 1 === Number(ym.slice(5, 7)) ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      <label class="field"><span class="lbl">Year</span><select name="month-y">${years.map(v =>
+        `<option value="${v}" ${v === y ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    </div>`;
+  }
+  const readMonth = fd => `${fd.get('month-y')}-${pad(Number(fd.get('month-m')))}`;
+  const amountValue = v => (v === '' || v == null ? '' : Number(v).toFixed(2));
+  const bigAmountHtml = (value, label) => `
+    <label class="field big-amount prefix"><span>RM</span>
+      <input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${amountValue(value)}" aria-label="${esc(label)}">
+    </label>`;
+  const focusAmount = () => setTimeout(() => sheetForm.elements.namedItem('amount')?.focus(), 60);
+
+  // Save an entry into one of the state lists: update it in place, or add it if it's new (or was
+  // removed by a sync while the form was open).
+  function upsert(list, existing, rec) {
+    const now = Date.now();
+    const target = existing && list.find(v => v.id === existing.id);
+    if (target) Object.assign(target, rec, { updatedAt: now });
+    else list.push({ id: existing?.id || uid(), ...rec, createdAt: existing?.createdAt || now, updatedAt: now });
+  }
+
+  function openIncomeSheet(existing) {
+    const x = existing || { amount: '', name: '', type: 'salary', month: monthKey(ui.year, ui.month) };
+    const body = `
+      ${bigAmountHtml(x.amount, 'Amount in RM')}
+      <div class="field"><span class="lbl">Type</span>
+        <div class="seg three">${Object.entries(INCOME_TYPES).map(([k, v]) => `
+          <label><input type="radio" name="type" value="${k}" ${x.type === k ? 'checked' : ''}><span>${v.icon} ${v.label}</span></label>`).join('')}
+        </div>
+      </div>
+      <label class="field"><span class="lbl">Name</span><input name="name" maxlength="60" placeholder="e.g. Company salary" value="${esc(x.name)}" autocomplete="off"></label>
+      ${monthFieldHtml(x.month)}`;
+    openSheet(existing ? 'Edit income' : 'New income', body, fd => {
+      const amount = round(parseNum(fd.get('amount')), 2);
+      const month = readMonth(fd);
+      const type = fd.get('type') in INCOME_TYPES ? String(fd.get('type')) : 'other';
+      if (!(amount > 0)) return 'Enter an amount greater than 0.';
+      if (!isMonth(month)) return 'Pick a month.';
+      const name = String(fd.get('name') || '').trim().slice(0, 60);
+      upsert(state.income, existing, { amount, month, type, name });
+      save();
+      ui.year = Number(month.slice(0, 4)); ui.month = Number(month.slice(5, 7)) - 1;
+      render();
+      toast(existing ? 'Income updated' : `Saved ${rm(amount)} income`);
+    }, existing ? { deleteAction: 'delete-income', deleteId: existing.id } : {});
+    if (!existing) focusAmount();
+  }
+
+  function openBalanceSheet(account, ym) {
+    const existing = balanceOf(account, ym);
+    const body = `
+      <div class="field"><span class="lbl">Account</span>
+        <div class="seg three">${ACCOUNTS.map(a => `
+          <label><input type="radio" name="account" value="${a.id}" ${a.id === account ? 'checked' : ''}><span>${a.name}</span></label>`).join('')}
+        </div>
+      </div>
+      ${monthFieldHtml(ym)}
+      <label class="field"><span class="lbl">Balance at the end of the month</span>
+        <span class="prefix" style="display:block"><span>RM</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${existing ? amountValue(existing.balance) : ''}"></span></label>
+      <div class="calc num" id="balCalc" aria-live="polite"></div>`;
+
+    const updateCalc = () => {
+      const fd = new FormData(sheetForm);
+      const acc = String(fd.get('account')), month = readMonth(fd);
+      const prev = previousBalance(acc, month);
+      const cur = parseNum(fd.get('amount'));
+      $('#balCalc').innerHTML = prev
+        ? `<span>Previous balance (${esc(monthShort(prev.month))})</span><b>${rm(prev.balance)}</b>
+           <span class="total">Change</span><b class="total ${Number.isFinite(cur) ? signCls(cur - prev.balance) : ''}">${Number.isFinite(cur) ? srm(cur - prev.balance) : '–'}</b>`
+        : `<span>No earlier balance for ${esc(accountById(acc).name)}, so this month's change counts as RM 0.</span><b></b>`;
+    };
+
+    openSheet(`${accountById(account).name} balance`, body, fd => {
+      const acc = String(fd.get('account'));
+      const month = readMonth(fd);
+      const raw = String(fd.get('amount') || '').trim();
+      const balance = round(parseNum(raw), 2);
+      if (!accountById(acc)) return 'Pick an account.';
+      if (!isMonth(month)) return 'Pick a month.';
+      if (!raw || !Number.isFinite(balance)) return 'Enter the balance in RM.';
+      const id = `bal-${acc}-${month}`;
+      // Moved to another account or month: the old entry goes away.
+      if (existing && existing.id !== id) {
+        state.balances = state.balances.filter(b => b.id !== existing.id);
+        tombstone(existing.id);
+      }
+      const target = state.balances.find(b => b.id === id);
+      upsert(state.balances, target || { id }, { account: acc, month, balance });
+      save();
+      ui.year = Number(month.slice(0, 4)); ui.month = Number(month.slice(5, 7)) - 1;
+      render();
+      toast(`${accountById(acc).name} balance saved`);
+    }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-balance', deleteId: existing.id } : {}) });
+  }
+
+  function openCryptoSheet(existing) {
+    const x = existing || { cost: '', coin: '', date: defaultDateForYear() };
+    const body = `
+      ${bigAmountHtml(x.cost, 'Amount invested in RM')}
+      <p class="field-hint">Amount invested (adds to your cost basis and to that month's saving).</p>
+      <label class="field"><span class="lbl">Coin (optional)</span><input name="coin" maxlength="30" placeholder="e.g. BTC" value="${esc(x.coin)}" autocomplete="off"></label>
+      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>`;
+    openSheet(existing ? 'Edit crypto purchase' : 'New crypto purchase', body, fd => {
+      const cost = round(parseNum(fd.get('amount')), 2);
+      const date = String(fd.get('date') || '');
+      if (!(cost > 0)) return 'Enter an amount greater than 0.';
+      if (!isISODate(date)) return 'Pick a date.';
+      const coin = String(fd.get('coin') || '').trim().slice(0, 30);
+      upsert(state.crypto, existing, { cost, date, coin });
+      save();
+      ui.year = yearOf(date); ui.month = monthIdx(date);
+      render();
+      toast(existing ? 'Purchase updated' : `Saved ${rm(cost)} crypto purchase`);
+    }, existing ? { deleteAction: 'delete-crypto', deleteId: existing.id } : {});
+    if (!existing) focusAmount();
+  }
+
+  function openCryptoValueSheet() {
+    const cost = sum(state.crypto, x => x.cost);
+    const cur = state.cryptoValue?.value ?? '';
+    const body = `
+      ${bigAmountHtml(cur, 'Current value in RM')}
+      <p class="field-hint">What all your crypto is worth today. Enter it by hand whenever you check.</p>
+      <div class="calc num" id="cvCalc" aria-live="polite"></div>`;
+    const updateCalc = () => {
+      const v = parseNum(sheetForm.elements.namedItem('amount').value);
+      const g = Number.isFinite(v) ? v - cost : null;
+      $('#cvCalc').innerHTML = `<span>Cost basis</span><b>${rm(cost)}</b>
+        <span class="total">Gain / loss</span><b class="total ${g == null ? '' : signCls(g)}">${g == null ? '–' : srm(g)}</b>`;
+    };
+    openSheet('Crypto current value', body, fd => {
+      const value = round(parseNum(fd.get('amount')), 2);
+      if (!(value >= 0)) return 'Enter the current value in RM.';
+      state.cryptoValue = { value, date: todayISO(), updatedAt: Date.now() };
+      save(); render(); toast('Crypto value updated');
+    }, { onInput: updateCalc });
+    focusAmount();
   }
 
 
@@ -1444,12 +1875,20 @@
   const csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\r\n');
 
   function exportCSV() {
-    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)']];
+    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
       rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), '', '', '']));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t =>
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
-        t.weight, purity(t.purity).factor, round(pureGrams(t), 3)]));
+        t.weight, purity(t.purity).factor, round(pureGrams(t), 3), GOLD_TAGS[t.tag].label]));
+    [...state.income].sort((a, b) => a.month.localeCompare(b.month)).forEach(x =>
+      rows.push(['Income', x.month, INCOME_TYPES[x.type].label, x.name, x.amount.toFixed(2), '', x.amount.toFixed(2)]));
+    [...state.balances].sort((a, b) => a.month.localeCompare(b.month) || a.account.localeCompare(b.account)).forEach(b =>
+      rows.push(['Bank balance', b.month, accountById(b.account).name, '', b.balance.toFixed(2), '', b.balance.toFixed(2)]));
+    [...state.crypto].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
+      rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
+    if (state.cryptoValue?.value != null)
+      rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
     download(`expense-gold-${todayISO()}.csv`, '﻿' + csv(rows), 'text/csv;charset=utf-8');
   }
 
@@ -1459,13 +1898,14 @@
     if (!file) return;
     try {
       const next = normalize(JSON.parse(await file.text()));
-      const counts = `${next.expenses.length} expenses and ${next.gold.length} gold purchases`;
+      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} bank balances and ${next.crypto.length} crypto purchases`;
       if (!confirm(signedIn()
         ? `Restore ${counts}?\n\nThey will be merged with the entries already in the app and in Google Drive.`
         : `Restore ${counts}?\n\nThis replaces everything currently in the app.`)) return;
       if (signedIn()) {
         const now = Date.now();   // restored entries count as the newest version
-        [...next.categories, ...next.expenses, ...next.gold].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto].forEach(x => { x.updatedAt = now; });
+        if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         state = merge(state, next);
       } else {
         state = next;
@@ -1495,7 +1935,27 @@
       case 'tab': go(el.dataset.view); break;
       case 'year-prev': ui.year--; ui.catFilter = null; render(); break;
       case 'year-next': ui.year++; ui.catFilter = null; render(); break;
-      case 'fab': ui.view === 'gold' ? openGoldSheet() : openExpenseSheet(); break;
+      case 'fab': ui.view === 'gold' ? openGoldSheet() : ui.view === 'summary' ? openIncomeSheet() : openExpenseSheet(); break;
+      case 'month-prev': shiftMonth(-1); break;
+      case 'month-next': shiftMonth(1); break;
+      case 'pick-month': ui.month = Number(el.dataset.month); render(); break;
+      case 'metric': if (el.value in METRICS) { ui.metric = el.value; render(); } break;
+      case 'add-income': openIncomeSheet(); break;
+      case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
+      case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
+      case 'add-crypto': openCryptoSheet(); break;
+      case 'edit-crypto': { const x = state.crypto.find(v => v.id === id); if (x) openCryptoSheet(x); break; }
+      case 'crypto-value': openCryptoValueSheet(); break;
+      case 'delete-income':
+      case 'delete-balance':
+      case 'delete-crypto': {
+        const [list, what] = { 'delete-income': ['income', 'income'], 'delete-balance': ['balances', 'balance'], 'delete-crypto': ['crypto', 'crypto purchase'] }[action];
+        if (confirm(`Delete this ${what}?`)) {
+          state[list] = state[list].filter(x => x.id !== id);
+          tombstone(id); save(); sheet.close(); render(); toast(`${what[0].toUpperCase()}${what.slice(1)} deleted`);
+        }
+        break;
+      }
       case 'filter-cat': ui.catFilter = ui.catFilter === id ? null : id; render(); break;
       case 'clear-filter': ui.catFilter = null; render(); break;
       case 'edit-expense': { const x = state.expenses.find(v => v.id === id); if (x) openExpenseSheet(x); break; }
@@ -1535,14 +1995,15 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, bank balances, crypto and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto].forEach(x => { deleted[x.id] = now; });
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           state = defaultState();
           state.deleted = deleted;
+          state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
           state.categories.forEach(c => { c.updatedAt = now + 1; });   // default categories stay
           save(); ui.catFilter = null; render(); toast('All data deleted');
         }
@@ -1566,7 +2027,7 @@
 
   window.addEventListener('hashchange', () => {
     const v = location.hash.slice(1);
-    if (['expenses', 'gold', 'data'].includes(v) && v !== ui.view) { ui.view = v; render(); }
+    if (VIEWS.includes(v) && v !== ui.view) { ui.view = v; render(); }
   });
 
   // Another tab changed the data → reload it.
