@@ -12,6 +12,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.png" type="image/png">
 <link rel="apple-touch-icon" href="icon.png">
+<script src="https://accounts.google.com/gsi/client" async id="gis"></script>
 <style>
   :root {
     --bg: #f3f4f6;
@@ -296,6 +297,13 @@
   .add-cat input:first-child { text-align: center; }
   .add-cat .btn { width: auto; }
   .note { font-size: 14px; color: var(--muted); margin: 0; }
+  .account { font-weight: 700; font-size: 17px; word-break: break-all; margin-top: -6px; }
+  .sync-line { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+  .sync-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .sync-dot.ok { background: #16a34a; }
+  .sync-dot.busy { background: var(--gold); }
+  .sync-dot.warn { background: var(--danger); }
+  .btn:disabled { opacity: .55; }
 </style>
 </head>
 <body>
@@ -412,7 +420,7 @@
 
   /* ================= State & storage ================= */
   function defaultState() {
-    return { version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [] };
+    return { version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [], deleted: {} };
   }
 
   function normalize(raw) {
@@ -422,6 +430,7 @@
     categories = categories.map((c, i) => ({
       id: c.id, name: c.name.slice(0, 40), icon: String(c.icon || '🏷️').slice(0, 12),
       color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : EXTRA_COLORS[i % EXTRA_COLORS.length],
+      updatedAt: Number(c.updatedAt) || 0,
     }));
     if (!categories.length) categories = base.categories;
     if (!categories.some(c => c.id === 'other')) categories.push({ ...DEFAULT_CATEGORIES.at(-1) });
@@ -431,7 +440,7 @@
       .map(x => ({
         id: String(x.id || uid()), date: x.date, amount: round(x.amount, 2),
         category: categories.some(c => c.id === x.category) ? x.category : 'other',
-        note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0,
+        note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
 
     const gold = (Array.isArray(raw.gold) ? raw.gold : [])
@@ -441,10 +450,37 @@
         purity: PURITIES.some(p => p.id === t.purity) ? t.purity : DEFAULT_PURITY,
         type: t.type === 'bar' ? 'bar' : 'jewelry',
         price: round(t.price, 2), making: Number.isFinite(t.making) && t.making > 0 ? round(t.making, 2) : 0,
-        item: String(t.item || '').slice(0, 60), createdAt: Number(t.createdAt) || 0,
+        item: String(t.item || '').slice(0, 60), createdAt: Number(t.createdAt) || 0, updatedAt: Number(t.updatedAt) || 0,
       }));
 
-    return { version: 1, categories, expenses, gold };
+    // Deletion markers ({ id: deletedAt }) so a merge never brings a deleted entry back.
+    const deleted = {};
+    if (raw.deleted && typeof raw.deleted === 'object') {
+      for (const [id, at] of Object.entries(raw.deleted)) if (Number.isFinite(at)) deleted[id] = at;
+    }
+
+    return { version: 1, categories, expenses, gold, deleted };
+  }
+
+  const stamp = x => x.updatedAt || x.createdAt || 0;
+  const tombstone = id => { state.deleted[id] = Date.now(); };
+
+  // Merge two data sets by entry ID: the newest version of each entry wins, and an entry
+  // is dropped only if it was deleted after its last edit. Nothing else is ever discarded.
+  function merge(a, b) {
+    const deleted = { ...a.deleted };
+    for (const [id, at] of Object.entries(b.deleted)) deleted[id] = Math.max(deleted[id] || 0, at);
+    const pick = (xs, ys) => {
+      const byId = new Map(xs.map(x => [x.id, x]));
+      for (const y of ys) { const x = byId.get(y.id); if (!x || stamp(y) > stamp(x)) byId.set(y.id, y); }
+      return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
+    };
+    return normalize({
+      version: 1, deleted,
+      categories: pick(a.categories, b.categories),
+      expenses: pick(a.expenses, b.expenses),
+      gold: pick(a.gold, b.gold),
+    });
   }
 
   function load() {
@@ -461,6 +497,12 @@
   }
 
   function save() {
+    const ok = persist();
+    scheduleSync();
+    return ok;
+  }
+
+  function persist() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
@@ -660,9 +702,14 @@
         </form>
       </div>
 
+      <div class="section-title"><span>Google Drive sync</span></div>
+      <div class="card btn-stack" id="syncCard">${syncCardHtml()}</div>
+
       <div class="section-title"><span>Backup</span></div>
       <div class="card btn-stack">
-        <p class="note">Your data is stored only in this browser on this device. Export a backup regularly so you don't lose it if browser data is cleared.</p>
+        <p class="note">${signedIn()
+          ? 'Your data is saved on this device and synced to your Google Drive. You can still export a backup file at any time.'
+          : 'Your data is stored only in this browser on this device. Export a backup regularly so you don\'t lose it if browser data is cleared.'}</p>
         <button type="button" class="btn primary" data-action="export-json">⬇︎ Export backup (JSON)</button>
         <button type="button" class="btn" data-action="import-json">⬆︎ Restore from backup</button>
         <button type="button" class="btn" data-action="export-csv">Export spreadsheet (CSV)</button>
@@ -672,7 +719,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.0<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.1<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases</p>`;
   }
 
   /* ================= Sheets (forms) ================= */
@@ -739,8 +786,10 @@
       if (!state.categories.some(c => c.id === category)) return 'Pick a category.';
       const note = String(fd.get('note') || '').trim().slice(0, 120);
 
-      if (existing) Object.assign(existing, { amount, date, category, note });
-      else state.expenses.push({ id: uid(), amount, date, category, note, createdAt: Date.now() });
+      const now = Date.now();
+      const target = existing && state.expenses.find(v => v.id === existing.id);
+      if (target) Object.assign(target, { amount, date, category, note, updatedAt: now });
+      else state.expenses.push({ id: existing?.id || uid(), amount, date, category, note, createdAt: existing?.createdAt || now, updatedAt: now });
       ui.lastCategory = category;
       save();
       ui.year = yearOf(date);
@@ -806,14 +855,241 @@
       const item = String(fd.get('item') || '').trim().slice(0, 60);
 
       const rec = { weight, price, making, date, purity: p, type, item };
-      if (existing) Object.assign(existing, rec);
-      else state.gold.push({ id: uid(), ...rec, createdAt: Date.now() });
+      const now = Date.now();
+      const target = existing && state.gold.find(v => v.id === existing.id);
+      if (target) Object.assign(target, rec, { updatedAt: now });
+      else state.gold.push({ id: existing?.id || uid(), ...rec, createdAt: existing?.createdAt || now, updatedAt: now });
       save();
       ui.year = yearOf(date);
       render();
       toast(existing ? 'Purchase updated' : `Saved ${grams(weight * purity(p).factor)} pure gold`);
     }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-gold', deleteId: existing.id } : {}) });
   }
+
+
+  /* ================= Google Drive sync ================= */
+  // Data lives in one file, data.json, in the app's hidden appDataFolder. Every sync reads it,
+  // merges it with local data by entry ID, saves the result locally and writes it back.
+  const GOOGLE_CLIENT_ID = '974403782586-mbb4bmsr9doei4r30kd46e7dct5nf8op.apps.googleusercontent.com';
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  const DRIVE_FILE = 'data.json';
+  const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+  const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+  const SYNC_KEY = 'expense-gold-tracker/sync';    // localStorage: { email, fileId }
+  const TOKEN_KEY = 'expense-gold-tracker/token';  // sessionStorage: short-lived access token
+
+  function readJSON(store, key) { try { return JSON.parse(store.getItem(key)); } catch { return null; } }
+
+  const sync = {
+    meta: readJSON(localStorage, SYNC_KEY) || {},
+    token: null, expiresAt: 0,
+    status: 'off', error: '', lastSynced: 0,
+    client: null, timer: null, running: null, again: false, warned: false,
+  };
+  const signedIn = () => !!sync.meta.email;
+  const hasToken = () => !!sync.token && Date.now() < sync.expiresAt;
+  const saveMeta = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync.meta));
+
+  function setSync(status, error = '') {
+    sync.status = status;
+    sync.error = error;
+    const card = document.getElementById('syncCard');   // update only this card, not the whole page
+    if (card) card.innerHTML = syncCardHtml();
+  }
+
+  function syncCardHtml() {
+    if (!signedIn()) {
+      return `<p class="note">Sign in with Google to save your entries to a hidden app file in your Google Drive and keep your devices in sync.</p>
+        <button type="button" class="btn primary" data-action="sign-in">Sign in with Google</button>`;
+    }
+    const time = t => new Date(t).toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' });
+    const [dot, text] = {
+      syncing: ['busy', 'Syncing…'],
+      idle: ['ok', sync.lastSynced ? `Synced at ${time(sync.lastSynced)}` : 'Connected'],
+      reconnect: ['warn', 'Not connected. Changes are saved on this device until you reconnect.'],
+      error: ['warn', `Sync failed: ${sync.error}`],
+    }[sync.status] || ['warn', 'Not connected'];
+    return `<div class="note">Signed in as</div>
+      <div class="account">${esc(sync.meta.email)}</div>
+      <div class="sync-line" role="status"><span class="sync-dot ${dot}"></span><span>${esc(text)}</span></div>
+      ${hasToken()
+        ? `<button type="button" class="btn" data-action="sync-now" ${sync.status === 'syncing' ? 'disabled' : ''}>Sync now</button>`
+        : `<button type="button" class="btn primary" data-action="sign-in">Reconnect Google Drive</button>`}
+      <button type="button" class="btn danger" data-action="sign-out">Sign out</button>`;
+  }
+
+  function initGoogle() {
+    const saved = readJSON(sessionStorage, TOKEN_KEY);
+    if (signedIn() && saved && saved.expiresAt > Date.now()) { sync.token = saved.token; sync.expiresAt = saved.expiresAt; }
+    if (signedIn()) { if (hasToken()) syncNow(); else setSync('reconnect'); }
+
+    const ready = () => {
+      if (sync.client || !window.google?.accounts?.oauth2) return;
+      sync.client = google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID, scope: DRIVE_SCOPE, callback: onToken, error_callback: onTokenError,
+      });
+    };
+    ready();
+    document.getElementById('gis')?.addEventListener('load', ready);
+  }
+
+  // Must run directly inside a tap so the Google pop-up isn't blocked.
+  function signIn() {
+    if (!sync.client) { toast(navigator.onLine ? 'Google sign-in is still loading. Try again in a moment.' : 'You are offline'); return; }
+    sync.client.requestAccessToken(signedIn() ? { prompt: '', hint: sync.meta.email } : { prompt: 'select_account' });
+  }
+
+  async function onToken(resp) {
+    const fallback = signedIn() ? 'reconnect' : 'off';
+    if (resp.error) { setSync(fallback); toast(`Google sign-in failed: ${resp.error_description || resp.error}`); return; }
+    if (!google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE)) {
+      setSync(fallback); toast('Please allow Google Drive access to sync.'); return;
+    }
+    sync.token = resp.access_token;
+    sync.expiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000 - 60_000;
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ token: sync.token, expiresAt: sync.expiresAt }));
+    try {
+      const about = await (await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
+      const email = about.user?.emailAddress || 'Google account';
+      if (email !== sync.meta.email) sync.meta = { email };   // another account: forget the old file ID
+      saveMeta();
+    } catch (err) {
+      setSync(fallback); toast(`Couldn't connect to Google Drive: ${err.message}`); return;
+    }
+    sync.warned = false;
+    renderIfSettings();
+    await syncNow();
+    if (sync.status === 'idle') toast('Synced with Google Drive');
+  }
+
+  function onTokenError(err) {
+    if (err?.type === 'popup_failed_to_open') toast('Allow pop-ups for this site to sign in with Google');
+    setSync(signedIn() ? (hasToken() ? 'idle' : 'reconnect') : 'off');
+  }
+
+  function signOut() {
+    if (!confirm('Sign out of Google Drive sync?\n\nYour entries stay on this device and in your Google Drive.')) return;
+    const token = sync.token;
+    clearTimeout(sync.timer);
+    Object.assign(sync, { meta: {}, token: null, expiresAt: 0, lastSynced: 0, warned: false });
+    localStorage.removeItem(SYNC_KEY);
+    sessionStorage.removeItem(TOKEN_KEY);
+    if (token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(token, () => {});
+    setSync('off');
+    renderIfSettings();
+    toast('Signed out');
+  }
+
+  function renderIfSettings() { if (ui.view === 'data') render(); }
+
+  async function api(url, opts = {}) {
+    if (!hasToken()) throw Object.assign(new Error('not connected'), { reconnect: true });
+    let res;
+    try {
+      res = await fetch(url, { ...opts, headers: { ...opts.headers, Authorization: `Bearer ${sync.token}` } });
+    } catch {
+      throw new Error(navigator.onLine ? 'network error' : 'you are offline');
+    }
+    if (res.status === 401) {
+      sync.token = null; sync.expiresAt = 0; sessionStorage.removeItem(TOKEN_KEY);
+      throw Object.assign(new Error('sign-in expired'), { reconnect: true });
+    }
+    if (!res.ok && res.status !== 404) {
+      let msg = `error ${res.status}`;
+      try { msg = (await res.json()).error?.message || msg; } catch {}
+      throw new Error(msg);
+    }
+    return res;
+  }
+
+  async function findFile() {
+    const q = encodeURIComponent(`name='${DRIVE_FILE}' and trashed=false`);
+    const res = await api(`${DRIVE_API}?spaces=appDataFolder&q=${q}&fields=files(id)&orderBy=modifiedTime%20desc&pageSize=1`);
+    return (await res.json()).files?.[0]?.id || null;
+  }
+
+  async function readFile(id) {
+    const res = await api(`${DRIVE_API}/${encodeURIComponent(id)}?alt=media`);
+    if (res.status === 404) return null;
+    try { return normalize(JSON.parse(await res.text())); }
+    catch { throw new Error('data.json in Drive could not be read'); }   // never overwrite it then
+  }
+
+  async function writeFile(id, data) {
+    const body = JSON.stringify(data);
+    if (id) {
+      const res = await api(`${DRIVE_UPLOAD}/${encodeURIComponent(id)}?uploadType=media&fields=id`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body,
+      });
+      if (res.status !== 404) return id;
+    }
+    const boundary = `egt-${uid()}`;
+    const metadata = { name: DRIVE_FILE, parents: ['appDataFolder'], mimeType: 'application/json' };
+    const multipart = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`
+      + `--${boundary}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${boundary}--`;
+    const res = await api(`${DRIVE_UPLOAD}?uploadType=multipart&fields=id`, {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body: multipart,
+    });
+    if (res.status === 404) throw new Error('could not create data.json');
+    return (await res.json()).id;
+  }
+
+  // Called after every local change: sync shortly after, batching quick successive edits.
+  function scheduleSync() {
+    if (!signedIn()) return;
+    if (!hasToken()) {
+      setSync('reconnect');
+      if (!sync.warned) { sync.warned = true; toast('Saved on this device. Reconnect Google Drive in Settings to sync.'); }
+      return;
+    }
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(syncNow, 800);
+  }
+
+  // Runs one sync at a time; a change made during a sync triggers one more pass.
+  function syncNow() {
+    clearTimeout(sync.timer);
+    sync.timer = null;
+    if (sync.running) { sync.again = true; return sync.running; }
+    sync.running = (async () => {
+      do { sync.again = false; await syncOnce(); } while (sync.again);
+    })().finally(() => { sync.running = null; });
+    return sync.running;
+  }
+
+  async function syncOnce() {
+    if (!signedIn()) return;
+    if (!hasToken()) { setSync('reconnect'); return; }
+    const meta = sync.meta;   // if the user signs out mid-sync, this stops matching
+    setSync('syncing');
+    try {
+      let id = meta.fileId || null;
+      let remote = id ? await readFile(id) : null;
+      if (!remote) { id = await findFile(); remote = id ? await readFile(id) : null; }
+      if (sync.meta !== meta) return;
+      if (remote) {
+        const merged = merge(state, remote);
+        if (JSON.stringify(merged) !== JSON.stringify(state)) { state = merged; persist(); render(); }
+      }
+      const fileId = await writeFile(id, state);
+      if (sync.meta !== meta) return;
+      meta.fileId = fileId;
+      saveMeta();
+      sync.lastSynced = Date.now();
+      setSync('idle');
+    } catch (err) {
+      if (sync.meta !== meta) return;
+      console.error('Drive sync failed', err);
+      setSync(err.reconnect ? 'reconnect' : 'error', err.message);
+    }
+  }
+
+  // Pick up changes from other devices when the app comes back to the foreground,
+  // and send pending changes right away when it goes to the background.
+  document.addEventListener('visibilitychange', () => {
+    if (!signedIn() || !hasToken()) return;
+    if (document.visibilityState === 'visible' || sync.timer) syncNow();
+  });
 
   /* ================= Backup ================= */
   function download(filename, text, type) {
@@ -845,8 +1121,17 @@
     if (!file) return;
     try {
       const next = normalize(JSON.parse(await file.text()));
-      if (!confirm(`Restore ${next.expenses.length} expenses and ${next.gold.length} gold purchases?\n\nThis replaces everything currently in the app.`)) return;
-      state = next;
+      const counts = `${next.expenses.length} expenses and ${next.gold.length} gold purchases`;
+      if (!confirm(signedIn()
+        ? `Restore ${counts}?\n\nThey will be merged with the entries already in the app and in Google Drive.`
+        : `Restore ${counts}?\n\nThis replaces everything currently in the app.`)) return;
+      if (signedIn()) {
+        const now = Date.now();   // restored entries count as the newest version
+        [...next.categories, ...next.expenses, ...next.gold].forEach(x => { x.updatedAt = now; });
+        state = merge(state, next);
+      } else {
+        state = next;
+      }
       save();
       ui.catFilter = null;
       render();
@@ -881,21 +1166,22 @@
       case 'delete-expense':
         if (confirm('Delete this expense?')) {
           state.expenses = state.expenses.filter(x => x.id !== id);
-          save(); sheet.close(); render(); toast('Expense deleted');
+          tombstone(id); save(); sheet.close(); render(); toast('Expense deleted');
         }
         break;
       case 'delete-gold':
         if (confirm('Delete this gold purchase?')) {
           state.gold = state.gold.filter(t => t.id !== id);
-          save(); sheet.close(); render(); toast('Purchase deleted');
+          tombstone(id); save(); sheet.close(); render(); toast('Purchase deleted');
         }
         break;
       case 'delete-category': {
         const c = catById(id);
         const n = state.expenses.filter(x => x.category === id).length;
         if (!confirm(n ? `Delete “${c.name}”? Its ${n} expense${n === 1 ? '' : 's'} will move to Other.` : `Delete “${c.name}”?`)) break;
-        state.expenses.forEach(x => { if (x.category === id) x.category = 'other'; });
+        state.expenses.forEach(x => { if (x.category === id) { x.category = 'other'; x.updatedAt = Date.now(); } });
         state.categories = state.categories.filter(v => v.id !== id);
+        tombstone(id);
         if (ui.catFilter === id) ui.catFilter = null;
         save(); render();
         break;
@@ -905,9 +1191,20 @@
         break;
       case 'import-json': $('#importFile').click(); break;
       case 'export-csv': exportCSV(); break;
+      case 'sign-in': signIn(); break;
+      case 'sign-out': signOut(); break;
+      case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm('Delete ALL expenses, gold purchases and custom categories? This cannot be undone.\n\nTip: export a backup first.')) {
-          state = defaultState(); save(); ui.catFilter = null; render(); toast('All data deleted');
+        if (confirm(`Delete ALL expenses, gold purchases and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+          const now = Date.now();
+          const deleted = { ...state.deleted };
+          const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
+          [...state.expenses, ...state.gold].forEach(x => { deleted[x.id] = now; });
+          state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
+          state = defaultState();
+          state.deleted = deleted;
+          state.categories.forEach(c => { c.updatedAt = now + 1; });   // default categories stay
+          save(); ui.catFilter = null; render(); toast('All data deleted');
         }
         break;
     }
@@ -922,7 +1219,7 @@
     if (state.categories.some(c => c.name.toLowerCase() === name.toLowerCase())) { toast('That category already exists'); return; }
     state.categories.push({
       id: `c-${uid().slice(0, 8)}`, name: name.slice(0, 40), icon: f.namedItem('icon').value.trim().slice(0, 12) || '🏷️',
-      color: EXTRA_COLORS[state.categories.length % EXTRA_COLORS.length],
+      color: EXTRA_COLORS[state.categories.length % EXTRA_COLORS.length], updatedAt: Date.now(),
     });
     save(); render(); toast(`Added “${name}”`);
   });
@@ -945,6 +1242,7 @@
   }
 
   render();
+  initGoogle();
 })();
 </script>
 </body>
