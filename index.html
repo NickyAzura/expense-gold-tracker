@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ledger">
+<title>Expense &amp; Gold Tracker</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.png" type="image/png">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+  :root {
+    --bg: #f3f4f6;
+    --surface: #ffffff;
+    --surface-2: #eef0f4;
+    --text: #0f172a;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --gold: #b7791f;
+    --gold-soft: #fdf3dc;
+    --gold-ink: #1f1300;
+    --btn: #0f172a;
+    --btn-ink: #ffffff;
+    --danger: #dc2626;
+    --radius: 18px;
+    --tap: 52px;
+    --tabbar: 68px;
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    --safe-t: env(safe-area-inset-top, 0px);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1120;
+      --surface: #131c2e;
+      --surface-2: #1d2840;
+      --text: #e5e9f0;
+      --muted: #94a3b8;
+      --border: #25314b;
+      --gold: #e6ad45;
+      --gold-soft: #2a2312;
+      --btn: #e6ad45;
+      --btn-ink: #1f1300;
+      --danger: #f87171;
+    }
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding-bottom: calc(var(--tabbar) + var(--safe-b) + 96px);
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* ---------- Top bar & year switcher ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    padding: calc(var(--safe-t) + 10px) 16px 10px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: saturate(1.6) blur(14px);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .topbar h1 { font-size: 26px; letter-spacing: -0.02em; margin: 0; }
+  .year-switch {
+    display: flex; align-items: center; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 999px; padding: 3px;
+  }
+  .year-switch button {
+    width: 44px; height: 44px; border: 0; background: transparent; border-radius: 999px;
+    font-size: 20px; color: var(--muted);
+  }
+  .year-switch button:active { background: var(--surface-2); }
+  .year-switch span { min-width: 52px; text-align: center; font-weight: 700; }
+
+  main { max-width: 600px; margin: 0 auto; padding: 4px 16px 0; }
+  .view[hidden] { display: none; }
+
+  /* ---------- Cards ---------- */
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px; margin-bottom: 14px;
+  }
+  .hero {
+    background: linear-gradient(135deg, #1e293b, #0f172a);
+    color: #f8fafc; border: 0;
+  }
+  .hero.gold { background: linear-gradient(135deg, #f2c14e, #b7791f 70%, #8a5a12); color: var(--gold-ink); }
+  .hero .label { font-size: 14px; opacity: .8; }
+  .hero .value { font-size: 36px; font-weight: 750; letter-spacing: -0.02em; margin: 2px 0 4px; }
+  .hero .value small { font-size: 18px; font-weight: 600; opacity: .8; }
+  .hero .sub { font-size: 14px; opacity: .85; }
+  .section-title {
+    font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 22px 4px 8px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .section-title button {
+    border: 0; background: none; color: var(--gold); font-weight: 700; text-transform: none;
+    letter-spacing: 0; font-size: 14px; min-height: 36px; padding: 0 4px;
+  }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+  .stat .k { font-size: 13px; color: var(--muted); }
+  .stat .v { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; margin-top: 2px; }
+  .stat .s { font-size: 12px; color: var(--muted); }
+
+  /* ---------- Category breakdown ---------- */
+  .bd { display: flex; flex-direction: column; gap: 4px; }
+  .bd-row {
+    display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: center;
+    padding: 10px 8px; border-radius: 12px; border: 0; background: none; text-align: left; width: 100%;
+    min-height: var(--tap);
+  }
+  .bd-row:active, .bd-row.active { background: var(--surface-2); }
+  .bd-row .name { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+  .bd-row .amt { font-weight: 600; }
+  .bd-row .amt small { color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .bar { grid-column: 1 / -1; height: 8px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; border-radius: 99px; }
+
+  /* ---------- Monthly chart ---------- */
+  .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; align-items: end; height: 110px; }
+  .months .col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+  .months .b { width: 100%; max-width: 22px; background: var(--gold); border-radius: 5px 5px 2px 2px; min-height: 2px; opacity: .9; }
+  .months .b.zero { background: var(--surface-2); }
+  .months .m { font-size: 11px; color: var(--muted); }
+
+  /* ---------- Lists ---------- */
+  .list { padding: 4px; }
+  .group-head {
+    display: flex; justify-content: space-between; font-size: 13px; font-weight: 700;
+    color: var(--muted); margin: 18px 6px 6px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 12px; width: 100%;
+    min-height: 64px; padding: 10px 12px; border: 0; background: none; border-radius: 14px; text-align: left;
+  }
+  .row:active { background: var(--surface-2); }
+  .row + .row { border-top: 1px solid var(--border); border-radius: 0; }
+  .avatar {
+    flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+    font-size: 20px; background: color-mix(in srgb, var(--c, #94a3b8) 18%, transparent);
+  }
+  .avatar.goldav { background: var(--gold-soft); color: var(--gold); font-weight: 800; font-size: 13px; }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-amt { font-weight: 700; text-align: right; }
+  .row-amt small { display: block; font-size: 12px; color: var(--muted); font-weight: 500; }
+
+  .filter-pill {
+    display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border); background: var(--surface);
+    border-radius: 999px; padding: 0 8px 0 14px; min-height: 40px; font-weight: 600; font-size: 14px;
+  }
+  .filter-pill b { font-size: 18px; color: var(--muted); padding: 0 4px; }
+
+  .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
+  .empty .big { font-size: 40px; margin-bottom: 6px; }
+
+  .chip-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--muted); vertical-align: 1px; }
+
+  /* ---------- Buttons ---------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: var(--tap); padding: 0 20px; border-radius: 14px; border: 1px solid var(--border);
+    background: var(--surface); font-weight: 650; width: 100%;
+  }
+  .btn.primary { background: var(--btn); color: var(--btn-ink); border-color: transparent; }
+  .btn.danger { color: var(--danger); }
+  .btn:active { transform: scale(.98); }
+  .btn-stack { display: grid; gap: 10px; }
+
+  .fab {
+    position: fixed; z-index: 20; right: max(16px, calc(50vw - 300px + 16px));
+    bottom: calc(var(--tabbar) + var(--safe-b) + 16px);
+    height: 60px; padding: 0 22px 0 18px; border-radius: 999px; border: 0;
+    background: var(--btn); color: var(--btn-ink); font-weight: 700; font-size: 17px;
+    display: flex; align-items: center; gap: 8px;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, .3);
+  }
+  .fab svg { width: 24px; height: 24px; }
+  .fab:active { transform: scale(.96); }
+  .fab[hidden] { display: none; }
+
+  /* ---------- Tab bar ---------- */
+  .tabbar {
+    position: fixed; z-index: 15; left: 0; right: 0; bottom: 0;
+    padding-bottom: var(--safe-b);
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    backdrop-filter: saturate(1.6) blur(14px);
+    -webkit-backdrop-filter: saturate(1.6) blur(14px);
+    border-top: 1px solid var(--border);
+  }
+  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(3, 1fr); }
+  .tabbar button {
+    height: var(--tabbar); border: 0; background: none; color: var(--muted);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+    font-size: 12px; font-weight: 600;
+  }
+  .tabbar button svg { width: 26px; height: 26px; }
+  .tabbar button[aria-current="page"] { color: var(--gold); }
+
+  /* ---------- Bottom sheet ---------- */
+  dialog.sheet {
+    border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 600px;
+    max-height: 94vh; max-height: 94dvh; border-radius: 24px 24px 0 0;
+    background: var(--surface); color: var(--text);
+  }
+  dialog.sheet[open] { animation: up .22s cubic-bezier(.2, .8, .2, 1); }
+  dialog.sheet::backdrop { background: rgba(2, 6, 23, .5); }
+  @keyframes up { from { transform: translateY(40px); opacity: .4; } }
+  @media (min-width: 640px) { dialog.sheet { margin: auto; border-radius: 24px; } }
+  .sheet form { padding: 8px 18px calc(18px + var(--safe-b)); }
+  .grabber { width: 40px; height: 5px; border-radius: 9px; background: var(--border); margin: 4px auto 6px; }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .sheet-head h2 { font-size: 20px; margin: 0; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 999px; border: 0; background: var(--surface-2); font-size: 18px; }
+
+  .field { display: block; margin-top: 14px; }
+  .field > .lbl { display: block; font-size: 13px; font-weight: 650; color: var(--muted); margin: 0 2px 6px; }
+  .field input, .field select {
+    width: 100%; min-height: var(--tap); padding: 0 14px; font-size: 17px;
+    border: 1px solid var(--border); background: var(--bg); border-radius: 14px; outline: none;
+    -webkit-appearance: none; appearance: none;
+  }
+  .field select {
+    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+    background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%;
+    background-size: 6px 6px; background-repeat: no-repeat; padding-right: 36px;
+  }
+  .field input:focus, .field select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 25%, transparent); }
+  .prefix { position: relative; }
+  .prefix > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-weight: 600; pointer-events: none; }
+  .prefix > input { padding-left: 46px; }
+  .suffix { position: relative; }
+  .suffix > span { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-weight: 600; pointer-events: none; }
+  .suffix > input { padding-right: 40px; }
+  .big-amount input { font-size: 30px; font-weight: 750; min-height: 68px; }
+  .big-amount > span { font-size: 20px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .two .field { margin-top: 14px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { position: relative; }
+  .chip input { position: absolute; opacity: 0; pointer-events: none; }
+  .chip span {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 46px; padding: 0 14px;
+    border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-weight: 600; font-size: 15px;
+  }
+  .chip input:checked + span { background: var(--gold-soft); border-color: var(--gold); color: var(--text); box-shadow: inset 0 0 0 1px var(--gold); }
+  .chip input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+  .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; padding: 4px; gap: 4px; }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg span { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 46px; border-radius: 10px; font-weight: 650; color: var(--muted); }
+  .seg input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+  .seg input:focus-visible + span { outline: 2px solid var(--gold); }
+
+  .calc {
+    margin-top: 16px; background: var(--gold-soft); border-radius: 14px; padding: 12px 14px;
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 0; font-size: 14px;
+  }
+  .calc b { text-align: right; padding-left: 12px; }
+  .calc .total { font-size: 16px; border-top: 1px solid color-mix(in srgb, var(--gold) 30%, transparent); padding-top: 6px; margin-top: 2px; }
+  .form-error { color: var(--danger); font-weight: 600; font-size: 14px; margin: 12px 2px 0; }
+  .sheet-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 20px; }
+  .sheet-actions.single { grid-template-columns: 1fr; }
+
+  .toast {
+    position: fixed; left: 50%; z-index: 50; bottom: calc(var(--tabbar) + var(--safe-b) + 90px);
+    transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
+    background: #0f172a; color: #fff; padding: 12px 18px; border-radius: 12px; font-weight: 600; font-size: 15px;
+    transition: .2s; max-width: calc(100% - 32px); box-shadow: 0 8px 20px rgba(0, 0, 0, .25);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%); }
+
+  .cat-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 4px; }
+  .cat-row + .cat-row { border-top: 1px solid var(--border); }
+  .cat-row .name { flex: 1; font-weight: 600; }
+  .cat-row button { width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 20px; }
+  .cat-row button:active { background: var(--surface-2); color: var(--danger); }
+  .add-cat { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px; margin-top: 10px; }
+  .add-cat input { min-height: var(--tap); border: 1px solid var(--border); border-radius: 14px; background: var(--bg); padding: 0 12px; font-size: 17px; width: 100%; }
+  .add-cat input:first-child { text-align: center; }
+  .add-cat .btn { width: auto; }
+  .note { font-size: 14px; color: var(--muted); margin: 0; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <h1 id="title">Expenses</h1>
+  <div class="year-switch" id="yearSwitch" role="group" aria-label="Year">
+    <button type="button" data-action="year-prev" aria-label="Previous year">‹</button>
+    <span id="yearLabel" class="num"></span>
+    <button type="button" data-action="year-next" aria-label="Next year">›</button>
+  </div>
+</header>
+
+<main>
+  <section class="view" id="view-expenses"></section>
+  <section class="view" id="view-gold" hidden></section>
+  <section class="view" id="view-data" hidden></section>
+</main>
+
+<button class="fab" id="fab" type="button" data-action="fab">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+  <span id="fabLabel">Expense</span>
+</button>
+
+<nav class="tabbar" aria-label="Sections">
+  <div class="inner">
+    <button type="button" data-action="tab" data-view="expenses">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9.5 8h5M9.5 12h5"/></svg>
+      Expenses
+    </button>
+    <button type="button" data-action="tab" data-view="gold">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M2.5 20h19M4 20l1.8-5h5.4L13 20M11 20l1.8-5h5.4L20 20M7.5 15l1.8-5h5.4l1.8 5"/></svg>
+      Gold
+    </button>
+    <button type="button" data-action="tab" data-view="data">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
+      Settings
+    </button>
+  </div>
+</nav>
+
+<dialog class="sheet" id="sheet" aria-labelledby="sheetTitle">
+  <form id="sheetForm" method="dialog" novalidate></form>
+</dialog>
+
+<input type="file" id="importFile" accept="application/json,.json" hidden>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ================= Constants ================= */
+  const STORAGE_KEY = 'expense-gold-tracker/v1';
+
+  const PURITIES = [
+    { id: '999', factor: 0.999, label: '999 (24K)' },
+    { id: '916', factor: 0.916, label: '916 (22K)' },
+    { id: '375', factor: 0.375, label: '375 (9K)' },
+  ];
+  const DEFAULT_PURITY = '916';
+
+  const GOLD_TYPES = { jewelry: { label: 'Jewelry', icon: '💍' }, bar: { label: 'Bar', icon: '🪙' } };
+
+  const DEFAULT_CATEGORIES = [
+    { id: 'food',      name: 'Food & Drinks', icon: '🍜', color: '#f97316' },
+    { id: 'groceries', name: 'Groceries',     icon: '🛒', color: '#22c55e' },
+    { id: 'transport', name: 'Transport',     icon: '🚗', color: '#3b82f6' },
+    { id: 'bills',     name: 'Bills',         icon: '💡', color: '#eab308' },
+    { id: 'shopping',  name: 'Shopping',      icon: '🛍️', color: '#ec4899' },
+    { id: 'health',    name: 'Health',        icon: '💊', color: '#14b8a6' },
+    { id: 'family',    name: 'Family',        icon: '👪', color: '#ef4444' },
+    { id: 'fun',       name: 'Entertainment', icon: '🎬', color: '#a855f7' },
+    { id: 'other',     name: 'Other',         icon: '📦', color: '#64748b' },
+  ];
+  const EXTRA_COLORS = ['#0ea5e9', '#84cc16', '#f43f5e', '#8b5cf6', '#06b6d4', '#d946ef', '#f59e0b', '#10b981'];
+  const MONTHS = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString('en-MY', { month: 'short' }));
+
+  /* ================= Helpers ================= */
+  const $ = sel => document.querySelector(sel);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = n => String(n).padStart(2, '0');
+  const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const yearOf = iso => Number(iso.slice(0, 4));
+  const monthIdx = iso => Number(iso.slice(5, 7)) - 1;
+  const isISODate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  const round = (n, dp) => Math.round(n * 10 ** dp) / 10 ** dp;
+  const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
+
+  const rmFmt = new Intl.NumberFormat('en-MY', { style: 'currency', currency: 'MYR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const rm = n => rmFmt.format(n || 0);
+  const gFmt = new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  const grams = n => `${gFmt.format(n || 0)} g`;
+
+  function parseNum(v) {
+    let s = String(v ?? '').trim().replace(/\s|RM/gi, '');
+    if (!s) return NaN;
+    // "12,50" → 12.50 ; "1,250" or "1,250.50" → 1250 / 1250.50
+    if (!s.includes('.') && /^\d+,\d{1,2}$/.test(s)) s = s.replace(',', '.');
+    else s = s.replace(/,/g, '');
+    const n = Number(s);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function dateLabel(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+
+  const purity = id => PURITIES.find(p => p.id === id) || PURITIES.find(p => p.id === DEFAULT_PURITY);
+  const pureGrams = t => t.weight * purity(t.purity).factor;      // Pure gold grams = weight × purity
+  const goldTotal = t => t.price + t.making;                       // Total cost = price paid + making charge
+
+  /* ================= State & storage ================= */
+  function defaultState() {
+    return { version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [] };
+  }
+
+  function normalize(raw) {
+    if (!raw || typeof raw !== 'object') throw new Error('Not a valid backup file');
+    const base = defaultState();
+    let categories = Array.isArray(raw.categories) ? raw.categories.filter(c => c && typeof c.id === 'string' && typeof c.name === 'string') : [];
+    categories = categories.map((c, i) => ({
+      id: c.id, name: c.name.slice(0, 40), icon: String(c.icon || '🏷️').slice(0, 12),
+      color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : EXTRA_COLORS[i % EXTRA_COLORS.length],
+    }));
+    if (!categories.length) categories = base.categories;
+    if (!categories.some(c => c.id === 'other')) categories.push({ ...DEFAULT_CATEGORIES.at(-1) });
+
+    const expenses = (Array.isArray(raw.expenses) ? raw.expenses : [])
+      .filter(x => x && isISODate(x.date) && Number.isFinite(x.amount) && x.amount > 0)
+      .map(x => ({
+        id: String(x.id || uid()), date: x.date, amount: round(x.amount, 2),
+        category: categories.some(c => c.id === x.category) ? x.category : 'other',
+        note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0,
+      }));
+
+    const gold = (Array.isArray(raw.gold) ? raw.gold : [])
+      .filter(t => t && isISODate(t.date) && Number.isFinite(t.weight) && t.weight > 0 && Number.isFinite(t.price) && t.price >= 0)
+      .map(t => ({
+        id: String(t.id || uid()), date: t.date, weight: round(t.weight, 3),
+        purity: PURITIES.some(p => p.id === t.purity) ? t.purity : DEFAULT_PURITY,
+        type: t.type === 'bar' ? 'bar' : 'jewelry',
+        price: round(t.price, 2), making: Number.isFinite(t.making) && t.making > 0 ? round(t.making, 2) : 0,
+        item: String(t.item || '').slice(0, 60), createdAt: Number(t.createdAt) || 0,
+      }));
+
+    return { version: 1, categories, expenses, gold };
+  }
+
+  function load() {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultState();
+    try {
+      return normalize(JSON.parse(raw));
+    } catch (err) {
+      // Keep the unreadable data aside instead of overwriting it on the next save.
+      localStorage.setItem(`${STORAGE_KEY}/corrupt-${Date.now()}`, raw);
+      console.error('Could not read saved data', err);
+      return defaultState();
+    }
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (err) {
+      console.error(err);
+      toast('Could not save: storage is full or blocked');
+      return false;
+    }
+  }
+
+  let state = load();
+  const ui = {
+    view: ['expenses', 'gold', 'data'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
+    year: new Date().getFullYear(),
+    catFilter: null,
+    lastCategory: null,
+  };
+
+  const catById = id => state.categories.find(c => c.id === id) || state.categories.find(c => c.id === 'other') || DEFAULT_CATEGORIES.at(-1);
+  const byNewest = (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
+
+  /* ================= Rendering ================= */
+  function render() {
+    for (const v of ['expenses', 'gold', 'data']) $(`#view-${v}`).hidden = v !== ui.view;
+    document.querySelectorAll('.tabbar button').forEach(b => {
+      if (b.dataset.view === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', data: 'Settings' }[ui.view];
+    $('#yearSwitch').style.visibility = ui.view === 'data' ? 'hidden' : 'visible';
+    $('#yearLabel').textContent = ui.year;
+    $('#fab').hidden = ui.view === 'data';
+    $('#fabLabel').textContent = ui.view === 'gold' ? 'Gold' : 'Expense';
+
+    if (ui.view === 'expenses') renderExpenses();
+    else if (ui.view === 'gold') renderGold();
+    else renderData();
+  }
+
+  function monthChart(values) {
+    const max = Math.max(...values, 0);
+    return `<div class="months" role="img" aria-label="Monthly totals">${values.map((v, i) => `
+      <div class="col" title="${esc(MONTHS[i])}: ${esc(rm(v))}">
+        <div class="b ${v ? '' : 'zero'}" style="height:${max ? Math.max(3, (v / max) * 82) : 3}px"></div>
+        <span class="m">${esc(MONTHS[i][0])}</span>
+      </div>`).join('')}</div>`;
+  }
+
+  function renderExpenses() {
+    const yearList = state.expenses.filter(x => yearOf(x.date) === ui.year);
+    const total = sum(yearList, x => x.amount);
+    const months = Array(12).fill(0);
+    yearList.forEach(x => { months[monthIdx(x.date)] += x.amount; });
+
+    const now = new Date();
+    const monthsElapsed = ui.year === now.getFullYear() ? now.getMonth() + 1 : ui.year < now.getFullYear() ? 12 : 0;
+    const avg = monthsElapsed ? total / monthsElapsed : 0;
+
+    // Category totals
+    const totals = new Map();
+    yearList.forEach(x => totals.set(x.category, (totals.get(x.category) || 0) + x.amount));
+    const catRows = [...totals].sort((a, b) => b[1] - a[1]).map(([id, amt]) => {
+      const c = catById(id); const pct = total ? (amt / total) * 100 : 0;
+      return `<button type="button" class="bd-row ${ui.catFilter === id ? 'active' : ''}" data-action="filter-cat" data-id="${esc(id)}" aria-pressed="${ui.catFilter === id}">
+        <span class="name"><span aria-hidden="true">${esc(c.icon)}</span>${esc(c.name)}</span>
+        <span class="amt num">${rm(amt)}<small>${pct.toFixed(0)}%</small></span>
+        <span class="bar"><span style="width:${pct.toFixed(1)}%;background:${c.color}"></span></span>
+      </button>`;
+    }).join('');
+
+    const shown = (ui.catFilter ? yearList.filter(x => x.category === ui.catFilter) : yearList).sort(byNewest);
+
+    // Group list by month
+    const groups = new Map();
+    shown.forEach(x => { const k = x.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); });
+    const listHtml = [...groups].map(([ym, items]) => {
+      const [y, m] = ym.split('-').map(Number);
+      const label = new Date(y, m - 1, 1).toLocaleDateString('en-MY', { month: 'long', year: 'numeric' });
+      return `<div class="group-head"><span>${esc(label)}</span><span class="num">${rm(sum(items, x => x.amount))}</span></div>
+        <div class="card list">${items.map(expenseRow).join('')}</div>`;
+    }).join('');
+
+    const filterCat = ui.catFilter ? catById(ui.catFilter) : null;
+
+    $('#view-expenses').innerHTML = `
+      <div class="card hero">
+        <div class="label">Total spent in ${ui.year}</div>
+        <div class="value num">${rm(total)}</div>
+        <div class="sub">${yearList.length} ${yearList.length === 1 ? 'expense' : 'expenses'}${avg ? ` · avg ${rm(avg)} / month` : ''}</div>
+      </div>
+      ${yearList.length ? `
+        <div class="card">${monthChart(months)}</div>
+        <div class="section-title"><span>By category</span></div>
+        <div class="card bd" style="padding:8px">${catRows}</div>
+        <div class="section-title">
+          <span>${filterCat ? 'Filtered' : 'All expenses'}</span>
+          ${filterCat ? `<button type="button" class="filter-pill" data-action="clear-filter" aria-label="Clear filter">${esc(filterCat.icon)} ${esc(filterCat.name)} <b>×</b></button>` : ''}
+        </div>
+        ${listHtml}
+      ` : `
+        <div class="card empty"><div class="big">🧾</div>No expenses logged for ${ui.year} yet.<br>Tap <b>+ Expense</b> to add one.</div>
+      `}`;
+  }
+
+  function expenseRow(x) {
+    const c = catById(x.category);
+    return `<button type="button" class="row" data-action="edit-expense" data-id="${esc(x.id)}">
+      <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+      <span class="row-main">
+        <span class="row-title">${esc(x.note || c.name)}</span>
+        <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}</span>
+      </span>
+      <span class="row-amt num">${rm(x.amount)}</span>
+    </button>`;
+  }
+
+  function goldSummary(list) {
+    return {
+      count: list.length,
+      weight: sum(list, t => t.weight),
+      pure: sum(list, pureGrams),
+      price: sum(list, t => t.price),
+      making: sum(list, t => t.making),
+      total: sum(list, goldTotal),
+    };
+  }
+
+  function renderGold() {
+    const yearList = state.gold.filter(t => yearOf(t.date) === ui.year).sort(byNewest);
+    const y = goldSummary(yearList);
+    const all = goldSummary(state.gold);
+    const byType = type => goldSummary(yearList.filter(t => t.type === type));
+    const jw = byType('jewelry'), bar = byType('bar');
+    const perPure = y.pure ? y.total / y.pure : 0;
+
+    const typeStat = (key, s) => `
+      <div class="stat">
+        <div class="k">${GOLD_TYPES[key].icon} ${GOLD_TYPES[key].label} · ${s.count}</div>
+        <div class="v num">${grams(s.pure)}</div>
+        <div class="s num">${rm(s.total)}</div>
+      </div>`;
+
+    $('#view-gold').innerHTML = `
+      <div class="card hero gold">
+        <div class="label">Pure gold bought in ${ui.year}</div>
+        <div class="value num">${gFmt.format(y.pure)} <small>g</small></div>
+        <div class="sub num">${rm(y.total)} spent · ${y.count} ${y.count === 1 ? 'purchase' : 'purchases'}</div>
+      </div>
+      ${y.count ? `
+        <div class="stats">
+          <div class="stat"><div class="k">Total weight</div><div class="v num">${grams(y.weight)}</div><div class="s">before purity</div></div>
+          <div class="stat"><div class="k">Cost per pure gram</div><div class="v num">${rm(perPure)}</div><div class="s">incl. making charges</div></div>
+          <div class="stat"><div class="k">Price paid</div><div class="v num">${rm(y.price)}</div></div>
+          <div class="stat"><div class="k">Making charges</div><div class="v num">${rm(y.making)}</div></div>
+          ${typeStat('jewelry', jw)}
+          ${typeStat('bar', bar)}
+        </div>
+        <div class="section-title"><span>Purchases in ${ui.year}</span></div>
+        <div class="card list">${yearList.map(goldRow).join('')}</div>
+      ` : `
+        <div class="card empty"><div class="big">🪙</div>No gold purchases logged for ${ui.year}.<br>Tap <b>+ Gold</b> to add one.</div>
+      `}
+      ${all.count ? `
+        <div class="section-title"><span>All years</span></div>
+        <div class="stats">
+          <div class="stat"><div class="k">Pure gold</div><div class="v num">${grams(all.pure)}</div><div class="s num">${grams(all.weight)} total weight</div></div>
+          <div class="stat"><div class="k">Total spent</div><div class="v num">${rm(all.total)}</div><div class="s">${all.count} ${all.count === 1 ? 'purchase' : 'purchases'}</div></div>
+        </div>` : ''}`;
+  }
+
+  function goldRow(t) {
+    const p = purity(t.purity);
+    return `<button type="button" class="row" data-action="edit-gold" data-id="${esc(t.id)}">
+      <span class="avatar goldav" aria-hidden="true">${esc(p.id)}</span>
+      <span class="row-main">
+        <span class="row-title">${esc(t.item || GOLD_TYPES[t.type].label)} <span class="chip-tag">${GOLD_TYPES[t.type].label}</span></span>
+        <span class="row-sub num">${esc(dateLabel(t.date))} · ${grams(t.weight)} · <b>${grams(pureGrams(t))} pure</b></span>
+      </span>
+      <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}</span>
+    </button>`;
+  }
+
+  function renderData() {
+    const used = new Set(state.expenses.map(x => x.category));
+    $('#view-data').innerHTML = `
+      <div class="section-title"><span>Expense categories</span></div>
+      <div class="card" style="padding:8px 14px 14px">
+        ${state.categories.map(c => `
+          <div class="cat-row">
+            <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+            <span class="name">${esc(c.name)}</span>
+            ${c.id === 'other' ? '' : `<button type="button" data-action="delete-category" data-id="${esc(c.id)}" aria-label="Delete ${esc(c.name)}" title="${used.has(c.id) ? 'Expenses will move to Other' : 'Delete'}">🗑</button>`}
+          </div>`).join('')}
+        <form class="add-cat" id="addCatForm" autocomplete="off">
+          <input name="icon" maxlength="12" placeholder="🏷️" aria-label="Category emoji">
+          <input name="name" maxlength="40" placeholder="New category" aria-label="Category name" required>
+          <button class="btn primary" type="submit">Add</button>
+        </form>
+      </div>
+
+      <div class="section-title"><span>Backup</span></div>
+      <div class="card btn-stack">
+        <p class="note">Your data is stored only in this browser on this device. Export a backup regularly so you don't lose it if browser data is cleared.</p>
+        <button type="button" class="btn primary" data-action="export-json">⬇︎ Export backup (JSON)</button>
+        <button type="button" class="btn" data-action="import-json">⬆︎ Restore from backup</button>
+        <button type="button" class="btn" data-action="export-csv">Export spreadsheet (CSV)</button>
+      </div>
+
+      <div class="section-title"><span>Danger zone</span></div>
+      <div class="card btn-stack">
+        <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
+      </div>
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.0<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases</p>`;
+  }
+
+  /* ================= Sheets (forms) ================= */
+  const sheet = $('#sheet');
+  const sheetForm = $('#sheetForm');
+  let submitHandler = null;
+
+  function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput } = {}) {
+    sheetForm.innerHTML = `
+      <div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-head"><h2 id="sheetTitle" tabindex="-1" autofocus style="outline:none">${esc(title)}</h2>
+        <button type="button" class="icon-btn" data-action="close-sheet" aria-label="Close">✕</button></div>
+      ${bodyHtml}
+      <p class="form-error" id="formError" role="alert" hidden></p>
+      <div class="sheet-actions ${deleteAction ? '' : 'single'}">
+        ${deleteAction ? `<button type="button" class="btn danger" data-action="${deleteAction}" data-id="${esc(deleteId)}">Delete</button>` : ''}
+        <button type="submit" class="btn primary">Save</button>
+      </div>`;
+    submitHandler = onSubmit;
+    sheetForm.oninput = onInput || null;
+    if (onInput) onInput();
+    sheet.showModal();
+  }
+
+  sheetForm.addEventListener('submit', e => {
+    e.preventDefault();
+    if (!submitHandler) return;
+    const error = submitHandler(new FormData(sheetForm));
+    if (error) {
+      const el = $('#formError'); el.textContent = error; el.hidden = false;
+      return;
+    }
+    sheet.close();
+  });
+  sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });   // tap backdrop to close
+  sheet.addEventListener('close', () => { submitHandler = null; sheetForm.innerHTML = ''; });
+
+  function defaultDateForYear() {
+    const t = todayISO();
+    return yearOf(t) === ui.year ? t : `${ui.year}-01-01`;
+  }
+
+  function openExpenseSheet(existing) {
+    const x = existing || { amount: '', category: ui.catFilter || ui.lastCategory || state.categories[0].id, date: defaultDateForYear(), note: '' };
+    const body = `
+      <label class="field big-amount prefix"><span>RM</span>
+        <input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${x.amount === '' ? '' : x.amount.toFixed(2)}" aria-label="Amount in RM">
+      </label>
+      <div class="field"><span class="lbl">Category</span>
+        <div class="chips">${state.categories.map(c => `
+          <label class="chip"><input type="radio" name="category" value="${esc(c.id)}" ${c.id === x.category ? 'checked' : ''}>
+            <span><span aria-hidden="true">${esc(c.icon)}</span>${esc(c.name)}</span></label>`).join('')}
+        </div>
+      </div>
+      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
+      <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>`;
+
+    openSheet(existing ? 'Edit expense' : 'New expense', body, fd => {
+      const amount = round(parseNum(fd.get('amount')), 2);
+      const date = String(fd.get('date') || '');
+      const category = String(fd.get('category') || '');
+      if (!(amount > 0)) return 'Enter an amount greater than 0.';
+      if (!isISODate(date)) return 'Pick a date.';
+      if (!state.categories.some(c => c.id === category)) return 'Pick a category.';
+      const note = String(fd.get('note') || '').trim().slice(0, 120);
+
+      if (existing) Object.assign(existing, { amount, date, category, note });
+      else state.expenses.push({ id: uid(), amount, date, category, note, createdAt: Date.now() });
+      ui.lastCategory = category;
+      save();
+      ui.year = yearOf(date);
+      render();
+      toast(existing ? 'Expense updated' : `Saved ${rm(amount)}`);
+    }, existing ? { deleteAction: 'delete-expense', deleteId: existing.id } : {});
+
+    if (!existing) setTimeout(() => sheetForm.elements.namedItem('amount')?.focus(), 60);
+  }
+
+  function openGoldSheet(existing) {
+    const t = existing || { date: defaultDateForYear(), type: 'jewelry', item: '', weight: '', purity: DEFAULT_PURITY, price: '', making: '' };
+    const num = (v, dp) => (v === '' || v == null ? '' : Number(v).toFixed(dp));
+    const body = `
+      <div class="field"><span class="lbl">Type</span>
+        <div class="seg">
+          ${Object.entries(GOLD_TYPES).map(([k, v]) => `
+            <label><input type="radio" name="type" value="${k}" ${t.type === k ? 'checked' : ''}><span>${v.icon} ${v.label}</span></label>`).join('')}
+        </div>
+      </div>
+      <label class="field"><span class="lbl">Item (optional)</span>
+        <input name="item" maxlength="60" placeholder="e.g. Bangle, 10 g bar" value="${esc(t.item)}" autocomplete="off"></label>
+      <div class="two">
+        <label class="field"><span class="lbl">Weight</span>
+          <span class="suffix" style="display:block"><input name="weight" inputmode="decimal" placeholder="0.00" value="${num(t.weight, 2)}" autocomplete="off"><span>g</span></span></label>
+        <label class="field"><span class="lbl">Purity</span>
+          <select name="purity">${PURITIES.map(p => `<option value="${p.id}" ${p.id === t.purity ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Price paid</span>
+          <span class="prefix" style="display:block"><span>RM</span><input name="price" inputmode="decimal" placeholder="0.00" value="${num(t.price, 2)}" autocomplete="off"></span></label>
+        <label class="field"><span class="lbl">Making charge</span>
+          <span class="prefix" style="display:block"><span>RM</span><input name="making" inputmode="decimal" placeholder="0.00" value="${t.making ? num(t.making, 2) : ''}" autocomplete="off"></span></label>
+      </div>
+      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(t.date)}" required></label>
+      <div class="calc num" id="goldCalc" aria-live="polite"></div>`;
+
+    const updateCalc = () => {
+      const f = sheetForm.elements;
+      const w = parseNum(f.namedItem('weight').value), pr = parseNum(f.namedItem('price').value), mk = parseNum(f.namedItem('making').value) || 0;
+      const p = purity(f.namedItem('purity').value);
+      const pure = w > 0 ? w * p.factor : 0;
+      const total = (pr > 0 ? pr : 0) + (mk > 0 ? mk : 0);
+      $('#goldCalc').innerHTML = `
+        <span>Pure gold (${w > 0 ? gFmt.format(w) : '0'} g × ${p.factor})</span><b>${grams(pure)}</b>
+        <span>Price + making charge</span><b>${rm(total)}</b>
+        <span class="total">Cost per pure gram</span><b class="total">${pure && total ? rm(total / pure) : '–'}</b>`;
+    };
+
+    openSheet(existing ? 'Edit gold purchase' : 'New gold purchase', body, fd => {
+      const weight = round(parseNum(fd.get('weight')), 3);
+      const price = round(parseNum(fd.get('price')), 2);
+      const makingRaw = String(fd.get('making') || '').trim();
+      const making = makingRaw ? round(parseNum(makingRaw), 2) : 0;
+      const date = String(fd.get('date') || '');
+      const p = String(fd.get('purity'));
+      const type = fd.get('type') === 'bar' ? 'bar' : 'jewelry';
+      if (!(weight > 0)) return 'Enter the weight in grams.';
+      if (!(price >= 0) || String(fd.get('price') || '').trim() === '') return 'Enter the price paid in RM.';
+      if (!(making >= 0)) return 'Making charge must be a number (or leave it empty).';
+      if (!isISODate(date)) return 'Pick a date.';
+      if (!PURITIES.some(x => x.id === p)) return 'Pick a purity.';
+      const item = String(fd.get('item') || '').trim().slice(0, 60);
+
+      const rec = { weight, price, making, date, purity: p, type, item };
+      if (existing) Object.assign(existing, rec);
+      else state.gold.push({ id: uid(), ...rec, createdAt: Date.now() });
+      save();
+      ui.year = yearOf(date);
+      render();
+      toast(existing ? 'Purchase updated' : `Saved ${grams(weight * purity(p).factor)} pure gold`);
+    }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-gold', deleteId: existing.id } : {}) });
+  }
+
+  /* ================= Backup ================= */
+  function download(filename, text, type) {
+    const blob = new Blob([text], { type });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  const csvCell = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+
+  function exportCSV() {
+    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)']];
+    [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
+      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), '', '', '']));
+    [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t =>
+      rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
+        t.weight, purity(t.purity).factor, round(pureGrams(t), 3)]));
+    download(`expense-gold-${todayISO()}.csv`, '﻿' + csv(rows), 'text/csv;charset=utf-8');
+  }
+
+  $('#importFile').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const next = normalize(JSON.parse(await file.text()));
+      if (!confirm(`Restore ${next.expenses.length} expenses and ${next.gold.length} gold purchases?\n\nThis replaces everything currently in the app.`)) return;
+      state = next;
+      save();
+      ui.catFilter = null;
+      render();
+      toast('Backup restored');
+    } catch (err) {
+      alert(`Couldn't restore that file: ${err.message}`);
+    }
+  });
+
+  /* ================= Events ================= */
+  function go(view) {
+    ui.view = view;
+    history.replaceState(null, '', `#${view}`);
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-action]');
+    if (!el) return;
+    const { action, id } = el.dataset;
+    switch (action) {
+      case 'tab': go(el.dataset.view); break;
+      case 'year-prev': ui.year--; ui.catFilter = null; render(); break;
+      case 'year-next': ui.year++; ui.catFilter = null; render(); break;
+      case 'fab': ui.view === 'gold' ? openGoldSheet() : openExpenseSheet(); break;
+      case 'filter-cat': ui.catFilter = ui.catFilter === id ? null : id; render(); break;
+      case 'clear-filter': ui.catFilter = null; render(); break;
+      case 'edit-expense': { const x = state.expenses.find(v => v.id === id); if (x) openExpenseSheet(x); break; }
+      case 'edit-gold': { const t = state.gold.find(v => v.id === id); if (t) openGoldSheet(t); break; }
+      case 'close-sheet': sheet.close(); break;
+      case 'delete-expense':
+        if (confirm('Delete this expense?')) {
+          state.expenses = state.expenses.filter(x => x.id !== id);
+          save(); sheet.close(); render(); toast('Expense deleted');
+        }
+        break;
+      case 'delete-gold':
+        if (confirm('Delete this gold purchase?')) {
+          state.gold = state.gold.filter(t => t.id !== id);
+          save(); sheet.close(); render(); toast('Purchase deleted');
+        }
+        break;
+      case 'delete-category': {
+        const c = catById(id);
+        const n = state.expenses.filter(x => x.category === id).length;
+        if (!confirm(n ? `Delete “${c.name}”? Its ${n} expense${n === 1 ? '' : 's'} will move to Other.` : `Delete “${c.name}”?`)) break;
+        state.expenses.forEach(x => { if (x.category === id) x.category = 'other'; });
+        state.categories = state.categories.filter(v => v.id !== id);
+        if (ui.catFilter === id) ui.catFilter = null;
+        save(); render();
+        break;
+      }
+      case 'export-json':
+        download(`expense-gold-backup-${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
+        break;
+      case 'import-json': $('#importFile').click(); break;
+      case 'export-csv': exportCSV(); break;
+      case 'clear-all':
+        if (confirm('Delete ALL expenses, gold purchases and custom categories? This cannot be undone.\n\nTip: export a backup first.')) {
+          state = defaultState(); save(); ui.catFilter = null; render(); toast('All data deleted');
+        }
+        break;
+    }
+  });
+
+  document.addEventListener('submit', e => {
+    if (e.target.id !== 'addCatForm') return;
+    e.preventDefault();
+    const f = e.target.elements;
+    const name = f.namedItem('name').value.trim();
+    if (!name) return;
+    if (state.categories.some(c => c.name.toLowerCase() === name.toLowerCase())) { toast('That category already exists'); return; }
+    state.categories.push({
+      id: `c-${uid().slice(0, 8)}`, name: name.slice(0, 40), icon: f.namedItem('icon').value.trim().slice(0, 12) || '🏷️',
+      color: EXTRA_COLORS[state.categories.length % EXTRA_COLORS.length],
+    });
+    save(); render(); toast(`Added “${name}”`);
+  });
+
+  window.addEventListener('hashchange', () => {
+    const v = location.hash.slice(1);
+    if (['expenses', 'gold', 'data'].includes(v) && v !== ui.view) { ui.view = v; render(); }
+  });
+
+  // Another tab changed the data → reload it.
+  window.addEventListener('storage', e => { if (e.key === STORAGE_KEY) { state = load(); render(); } });
+
+  let toastTimer;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>
