@@ -304,6 +304,34 @@
   .sync-dot.busy { background: var(--gold); }
   .sync-dot.warn { background: var(--danger); }
   .btn:disabled { opacity: .55; }
+
+  /* ---------- Receipt scanning ---------- */
+  .scan-cta { margin-bottom: 14px; }
+  .scan-cta svg { width: 22px; height: 22px; flex: none; }
+  .sheet .scan-cta { margin: 4px 0 2px; }
+  .scan-loading { display: grid; justify-items: center; gap: 12px; text-align: center; padding: 8px 0 4px; }
+  .scan-loading .bar { width: 100%; }
+  .scan-loading .icon { font-size: 36px; }
+  .scan-thumb { max-width: 70%; max-height: 170px; object-fit: contain; border-radius: 12px; border: 1px solid var(--border); }
+  .scan-status { font-weight: 650; }
+  .spinner {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 4px solid var(--surface-2); border-top-color: var(--gold); animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+  .scan-note { background: var(--gold-soft); border-radius: 14px; padding: 12px 14px; font-size: 14px; margin-top: 4px; }
+  .scan-note > b { display: block; margin-bottom: 6px; }
+  .scan-note ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+  .scan-note .miss { color: var(--danger); font-weight: 600; }
+  .scan-details summary { min-height: 44px; display: flex; align-items: center; color: var(--gold); font-weight: 650; cursor: pointer; }
+  .scan-details img { display: block; width: 100%; border-radius: 12px; border: 1px solid var(--border); }
+  .scan-details pre {
+    white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.4; margin: 10px 0 0;
+    background: var(--surface); border-radius: 12px; padding: 10px; max-height: 240px; overflow: auto;
+  }
+  .field-hint { font-size: 14px; margin: 6px 2px 0; color: var(--muted); }
+  .field-hint.warn { color: var(--danger); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -350,6 +378,7 @@
 </dialog>
 
 <input type="file" id="importFile" accept="application/json,.json" hidden>
+<input type="file" id="receiptFile" accept="image/*" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -592,6 +621,7 @@
         <div class="value num">${rm(total)}</div>
         <div class="sub">${yearList.length} ${yearList.length === 1 ? 'expense' : 'expenses'}${avg ? ` · avg ${rm(avg)} / month` : ''}</div>
       </div>
+      ${scanButtonHtml()}
       ${yearList.length ? `
         <div class="card">${monthChart(months)}</div>
         <div class="section-title"><span>By category</span></div>
@@ -729,9 +759,7 @@
 
   function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput } = {}) {
     sheetForm.innerHTML = `
-      <div class="grabber" aria-hidden="true"></div>
-      <div class="sheet-head"><h2 id="sheetTitle" tabindex="-1" autofocus style="outline:none">${esc(title)}</h2>
-        <button type="button" class="icon-btn" data-action="close-sheet" aria-label="Close">✕</button></div>
+      ${sheetHeadHtml(title)}
       ${bodyHtml}
       <p class="form-error" id="formError" role="alert" hidden></p>
       <div class="sheet-actions ${deleteAction ? '' : 'single'}">
@@ -741,7 +769,14 @@
     submitHandler = onSubmit;
     sheetForm.oninput = onInput || null;
     if (onInput) onInput();
-    sheet.showModal();
+    if (!sheet.open) sheet.showModal();
+    else $('#sheetTitle')?.focus();
+  }
+
+  function sheetHeadHtml(title) {
+    return `<div class="grabber" aria-hidden="true"></div>
+      <div class="sheet-head"><h2 id="sheetTitle" tabindex="-1" autofocus style="outline:none">${esc(title)}</h2>
+        <button type="button" class="icon-btn" data-action="close-sheet" aria-label="Close">✕</button></div>`;
   }
 
   sheetForm.addEventListener('submit', e => {
@@ -755,19 +790,25 @@
     sheet.close();
   });
   sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });   // tap backdrop to close
-  sheet.addEventListener('close', () => { submitHandler = null; sheetForm.innerHTML = ''; });
+  sheet.addEventListener('close', () => { submitHandler = null; sheetForm.innerHTML = ''; endScan(); });
 
   function defaultDateForYear() {
     const t = todayISO();
     return yearOf(t) === ui.year ? t : `${ui.year}-01-01`;
   }
 
-  function openExpenseSheet(existing) {
-    const x = existing || { amount: '', category: ui.catFilter || ui.lastCategory || state.categories[0].id, date: defaultDateForYear(), note: '' };
+  function openExpenseSheet(existing, prefill) {
+    const scan = prefill?.scan;
+    const x = existing || {
+      amount: prefill?.amount ?? '', category: ui.catFilter || ui.lastCategory || state.categories[0].id,
+      date: prefill?.date || defaultDateForYear(), note: prefill?.note || '',
+    };
     const body = `
+      ${scan ? scanNoticeHtml(scan) : existing ? '' : scanButtonHtml()}
       <label class="field big-amount prefix"><span>RM</span>
-        <input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${x.amount === '' ? '' : x.amount.toFixed(2)}" aria-label="Amount in RM">
+        <input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${x.amount === '' ? '' : Number(x.amount).toFixed(2)}" aria-label="Amount in RM">
       </label>
+      ${scan && scan.amount == null ? `<p class="field-hint warn">Couldn't find the total on this receipt. Please enter it.</p>` : ''}
       <div class="field"><span class="lbl">Category</span>
         <div class="chips">${state.categories.map(c => `
           <label class="chip"><input type="radio" name="category" value="${esc(c.id)}" ${c.id === x.category ? 'checked' : ''}>
@@ -777,7 +818,7 @@
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
       <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>`;
 
-    openSheet(existing ? 'Edit expense' : 'New expense', body, fd => {
+    openSheet(existing ? 'Edit expense' : scan ? 'Check scanned expense' : 'New expense', body, fd => {
       const amount = round(parseNum(fd.get('amount')), 2);
       const date = String(fd.get('date') || '');
       const category = String(fd.get('category') || '');
@@ -797,7 +838,9 @@
       toast(existing ? 'Expense updated' : `Saved ${rm(amount)}`);
     }, existing ? { deleteAction: 'delete-expense', deleteId: existing.id } : {});
 
-    if (!existing) setTimeout(() => sheetForm.elements.namedItem('amount')?.focus(), 60);
+    // Focus the amount for a new expense, or when a scan couldn't find it (not when it was found:
+    // the keyboard would cover the values the user should check).
+    if (!existing && (!scan || scan.amount == null)) setTimeout(() => sheetForm.elements.namedItem('amount')?.focus(), 60);
   }
 
   function openGoldSheet(existing) {
@@ -1091,6 +1134,268 @@
     if (document.visibilityState === 'visible' || sync.timer) syncNow();
   });
 
+
+  /* ================= Receipt scanning ================= */
+  // Text is read in the browser with Tesseract.js. Only the library and its English language data are
+  // downloaded (from jsDelivr, cached after the first scan); the photo itself never leaves the device.
+  const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+  const TESSERACT_SRI = 'sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM';
+  const TESSERACT_WORKER = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/worker.min.js';
+  const TESSERACT_CORE = 'https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0';
+
+  let tesseractScript = null;   // promise: library loaded
+  let ocrWorker = null;         // promise: ready worker
+  let ocrProgress = null;       // progress callback for the current scan
+  let scanState = null;         // { url, busy } while a scan is on screen
+  let scanId = 0;               // bumps on cancel so late results are ignored
+
+  function scanButtonHtml() {
+    return `<button type="button" class="btn scan-cta" data-action="scan-receipt">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l1.6-2.4h6.8L17 8h3v11H4z"/><circle cx="12" cy="13.2" r="3.4"/></svg>
+      Scan receipt</button>`;
+  }
+
+  function loadTesseract() {
+    if (window.Tesseract) return Promise.resolve();
+    return tesseractScript ||= new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = TESSERACT_URL;
+      el.integrity = TESSERACT_SRI;
+      el.crossOrigin = 'anonymous';
+      el.onload = resolve;
+      el.onerror = () => { tesseractScript = null; el.remove(); reject(new Error("Couldn't download the text reader. Check your internet connection and try again.")); };
+      document.head.append(el);
+    });
+  }
+
+  async function getWorker() {
+    await loadTesseract();
+    ocrWorker ||= Tesseract.createWorker('eng', 1, {
+      workerPath: TESSERACT_WORKER,
+      corePath: TESSERACT_CORE,
+      logger: m => ocrProgress?.(m),
+    }).catch(err => { ocrWorker = null; throw err; });
+    return ocrWorker;
+  }
+
+  // Resize big phone photos (faster) and small images (more accurate), applying EXIF rotation.
+  async function prepareImage(file) {
+    let img;
+    try {
+      img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch {
+      img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("This browser can't open that image. Try a JPG or PNG photo."));
+        el.src = scanState?.url || URL.createObjectURL(file);
+      });
+    }
+    const w = img.width, h = img.height, longest = Math.max(w, h);
+    if (!longest) throw new Error("That image looks empty.");
+    const scale = longest > 2400 ? 2400 / longest : longest < 1200 ? 1200 / longest : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    img.close?.();
+    return canvas;
+  }
+
+  function showScanProgress(url) {
+    sheetForm.innerHTML = `${sheetHeadHtml('Scan receipt')}
+      <div class="scan-loading" role="status" aria-live="polite">
+        <img class="scan-thumb" src="${esc(url)}" alt="Your receipt">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="scan-status" id="scanStatus">Preparing photo…</div>
+        <div class="bar" aria-hidden="true"><span id="scanBar" style="width:0%;background:var(--gold)"></span></div>
+        <p class="note">Your photo is read on this device and isn't uploaded anywhere.</p>
+      </div>
+      <div class="sheet-actions single"><button type="button" class="btn" data-action="close-sheet">Cancel</button></div>`;
+    submitHandler = null;
+    sheetForm.oninput = null;
+    if (!sheet.open) sheet.showModal();
+  }
+
+  function showScanError(message) {
+    sheetForm.innerHTML = `${sheetHeadHtml('Scan receipt')}
+      <div class="scan-loading" role="alert">
+        <div class="icon" aria-hidden="true">⚠️</div>
+        <div class="scan-status">Couldn't read the receipt</div>
+        <p class="note">${esc(message)}</p>
+      </div>
+      <div class="sheet-actions">
+        <button type="button" class="btn" data-action="scan-receipt">Try again</button>
+        <button type="button" class="btn primary" data-action="manual-expense">Enter manually</button>
+      </div>`;
+  }
+
+  async function startScan(file) {
+    endScan();
+    const id = ++scanId;
+    const url = URL.createObjectURL(file);
+    scanState = { url, busy: true };
+    showScanProgress(url);
+
+    const setStatus = (text, progress) => {
+      if (id !== scanId) return;
+      const el = $('#scanStatus'); if (el) el.textContent = text;
+      const bar = $('#scanBar'); if (bar && progress != null) bar.style.width = `${Math.round(progress * 100)}%`;
+    };
+    ocrProgress = m => {
+      if (m.status === 'recognizing text') setStatus(`Reading receipt… ${Math.round(m.progress * 100)}%`, m.progress);
+      else if (/language/.test(m.status)) setStatus('Downloading the text reader (first time only)…', m.progress);
+      else setStatus('Starting the text reader…', null);
+    };
+
+    try {
+      const canvas = await prepareImage(file);
+      if (id !== scanId) return;
+      setStatus('Starting the text reader…', 0);
+      const worker = await getWorker();
+      if (id !== scanId) return;
+      const { data } = await worker.recognize(canvas, { rotateAuto: true });
+      if (id !== scanId) return;
+      scanState.busy = false;
+      const found = parseReceipt(data.text || '', todayISO());
+      openExpenseSheet(null, {
+        amount: found.amount ?? '', date: found.date || todayISO(), note: found.merchant,
+        scan: { ...found, text: data.text || '', url },
+      });
+    } catch (err) {
+      if (id !== scanId) return;
+      console.error('Receipt scan failed', err);
+      scanState.busy = false;
+      showScanError(err?.message || String(err));
+    }
+  }
+
+  // Called when the sheet closes or a new scan starts: stop any running scan and free the photo.
+  function endScan() {
+    if (!scanState) return;
+    if (scanState.busy) {
+      scanId++;
+      const worker = ocrWorker;
+      ocrWorker = null;
+      worker?.then(w => w.terminate()).catch(() => {});
+    }
+    URL.revokeObjectURL(scanState.url);
+    scanState = null;
+  }
+
+  function scanNoticeHtml(s) {
+    const item = (label, value, missing) =>
+      `<li class="${value ? '' : 'miss'}">${label}: ${value ? esc(value) : missing}</li>`;
+    const longDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' }); };
+    return `<div class="scan-note" role="status">
+      <b>Read from your receipt. Check the values before saving.</b>
+      <ul>
+        ${item('Total', s.amount != null ? rm(s.amount) : '', 'not found, please enter it')}
+        ${item('Date', s.date ? longDate(s.date) : '', 'not found, set to today')}
+        ${item('Merchant', s.merchant, 'not found')}
+      </ul>
+      <details class="scan-details"><summary>View receipt and scanned text</summary>
+        <img src="${esc(s.url)}" alt="Scanned receipt">
+        <pre>${esc(s.text.trim() || '(No text found)')}</pre>
+      </details>
+    </div>`;
+  }
+
+  $('#receiptFile').addEventListener('change', e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) startScan(file);
+  });
+
+  // ---- receipt text parsing (pure function) ----
+  // BEGIN parseReceipt
+  function parseReceipt(text, today) {
+    // OCR often reads 0 as O/o next to digits ("2O26", "12.5O").
+    const lines = String(text).split(/\r?\n/)
+      .map(l => l.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, '0').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+    // ---- total amount ----
+    const amountsIn = line => [...line.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)\s?[.,]\s?(\d{2})(?![\d%])/g)]
+      .map(m => Number(`${m[1].replace(/,/g, '')}.${m[2]}`))
+      .filter(n => n > 0 && n < 1e6);
+    const T = 't[o0]ta[l1i]';
+    const EXCLUDE = new RegExp([
+      `sub\\s*-?\\s*${T}`,
+      `${T}\\s*(qty|quantity|items?|disc\\w*|sav\\w*|tax|sst|gst|excl\\w*|before|point\\w*)`,
+      '\\b(cash|change|tender\\w*|baki|tunai|card|visa|master\\w*|debit|credit|e-?wallet|tng|duitnow|points?)\\b',
+      '^\\W*(rounding|round(ing)?\\s*adj\\w*)',
+    ].join('|'), 'i');
+    const STRONG = new RegExp(`grand\\s*${T}|amount\\s*(due|payable)|${T}\\s*(amount|payable|due|incl\\w*|after|sales?|\\(?rm\\)?)|net+\\s*${T}|jumlah\\s*(besar|bayaran|keseluruhan)|total\\s*to\\s*pay`, 'i');
+    const WEAK = new RegExp(`\\b${T}\\b|\\bjumlah\\b|\\bamount\\b|\\bnett?\\b`, 'i');
+
+    let best = null;
+    lines.forEach((line, i) => {
+      if (EXCLUDE.test(line)) return;
+      const tier = STRONG.test(line) ? 2 : WEAK.test(line) ? 1 : 0;
+      if (!tier) return;
+      let amounts = amountsIn(line);
+      // The value is sometimes printed on the next line.
+      const next = lines[i + 1];
+      if (!amounts.length && next && !EXCLUDE.test(next) && !WEAK.test(next) && !/[a-z]{3}/i.test(next.replace(/\brm\b/ig, ''))) amounts = amountsIn(next);
+      if (!amounts.length) return;
+      const value = amounts[amounts.length - 1];
+      if (!best || tier > best.tier || (tier === best.tier && i > best.i)) best = { tier, i, value };
+    });
+
+    // ---- date ----
+    const MONTHS = { jan: 1, feb: 2, mar: 3, mac: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
+    const [ty, tm, td] = today.split('-').map(Number);
+    const todayNum = ty * 10000 + tm * 100 + td;
+    const fullYear = y => (y < 100 ? 2000 + y : y);
+    const valid = (y, m, d) => y >= 2000 && y <= ty + 1 && m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate()
+      && y * 10000 + m * 100 + d <= todayNum + 1;
+    const iso = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
+    const dateIn = line => {
+      let m;
+      if ((m = line.match(/(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/))) {
+        const [y, mo, d] = [+m[1], +m[2], +m[3]];
+        if (valid(y, mo, d)) return iso(y, mo, d);
+      }
+      if ((m = line.match(/(?<![\d.])(\d{1,2})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?(\d{4}|\d{2})(?![\d.])/))) {
+        const y = fullYear(+m[3]);
+        const [a, b] = [+m[1], +m[2]];              // Malaysia writes day first
+        if (valid(y, b, a)) return iso(y, b, a);
+        if (valid(y, a, b)) return iso(y, a, b);
+      }
+      if ((m = line.match(/(?<!\d)(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]*([A-Za-z]{3,9})[\s\-/.,']*(\d{4}|\d{2})(?!\d)/))) {
+        const mo = MONTHS[m[2].slice(0, 3).toLowerCase()], y = fullYear(+m[3]);
+        if (mo && valid(y, mo, +m[1])) return iso(y, mo, +m[1]);
+      }
+      if ((m = line.match(/\b([A-Za-z]{3,9})[\s.]*(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})(?!\d)/))) {
+        const mo = MONTHS[m[1].slice(0, 3).toLowerCase()];
+        if (mo && valid(+m[3], mo, +m[2])) return iso(+m[3], mo, +m[2]);
+      }
+      return null;
+    };
+    const dated = lines.map(l => ({ l, d: dateIn(l) })).filter(x => x.d);
+    const date = (dated.find(x => /date|tarikh|tkh/i.test(x.l)) || dated[0])?.d || null;
+
+    // ---- merchant: the first name-like line at the top ----
+    const SKIP = /receipt|resit|invoice|invois|tax|cashier|counter|date|tarikh|time|masa|tel\b|phone|fax|www|http|@|\.com|\bgst\b|\bsst\b|reg\b|no\s*[.:]|\b\d{5}\b|table|order|welcome|selamat|thank|t[o0]tal|jumlah|amount|rounding/i;
+    const ADDRESS = /jalan|\bjln\b|lorong|taman|\btmn\b|\blot\b|kuala lumpur|selangor|johor|penang|pulau pinang|perak|sabah|sarawak/i;
+    let merchant = '';
+    for (const line of lines.slice(0, 8)) {
+      const clean = line.replace(/\([^)]*\)/g, ' ').replace(/[^\p{L}\p{N}&'.\-\s]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^[-.'\s]+|[-.'\s]+$/g, '');
+      const letters = (clean.match(/\p{L}/gu) || []).length;
+      const distinct = new Set((clean.toLowerCase().match(/\p{L}/gu) || [])).size;   // skips OCR noise like "eee"
+      if (letters < 3 || distinct < 3 || letters / clean.replace(/\s/g, '').length < 0.7 || SKIP.test(clean)) continue;
+      if (ADDRESS.test(clean) && /[\d,]/.test(line)) continue;   // an address line, not a shop name
+      merchant = clean.slice(0, 60);
+      break;
+    }
+
+    return { amount: best ? round(best.value, 2) : null, date, merchant };
+  }
+  // END parseReceipt
+
   /* ================= Backup ================= */
   function download(filename, text, type) {
     const blob = new Blob([text], { type });
@@ -1192,6 +1497,8 @@
       case 'import-json': $('#importFile').click(); break;
       case 'export-csv': exportCSV(); break;
       case 'sign-in': signIn(); break;
+      case 'scan-receipt': $('#receiptFile').click(); break;
+      case 'manual-expense': endScan(); openExpenseSheet(); break;
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
