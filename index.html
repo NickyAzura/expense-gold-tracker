@@ -406,6 +406,28 @@
   @media (prefers-color-scheme: dark) { .mkt .under { color: #4ade80; } }
   .mkt .btn { min-height: 44px; width: auto; padding: 0 16px; }
 
+  /* ---------- Budgets, goal, search and tax relief ---------- */
+  .prog { padding: 10px 0; }
+  .prog + .prog { border-top: 1px solid var(--border); }
+  .prog .line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .prog .line b { overflow-wrap: anywhere; }
+  .prog .line span { white-space: nowrap; }
+  .prog .bar { height: 12px; margin: 8px 0 6px; }
+  .prog .bar > span { background: #16a34a; }
+  .prog.amber .bar > span { background: #f59e0b; }
+  .prog.red .bar > span { background: var(--danger); }
+  .prog .msg { font-size: 14px; color: var(--muted); }
+  .prog.amber .msg { color: #b45309; font-weight: 650; }
+  .prog.red .msg { color: var(--danger); font-weight: 650; }
+  @media (prefers-color-scheme: dark) { .prog.amber .msg { color: #fbbf24; } }
+  .search .field { margin-top: 0; }
+  .search .field input { background-color: var(--surface); }
+  .search details { margin-bottom: 14px; }
+  .search summary { min-height: 48px; display: flex; align-items: center; padding: 0 4px; color: var(--gold); font-weight: 650; cursor: pointer; }
+  .search details .field { margin-bottom: 10px; }
+  .link-row { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); margin-bottom: 14px; }
+  .budget-field { display: grid; grid-template-columns: 1fr 150px; gap: 12px; align-items: center; margin-top: 10px; font-weight: 600; }
+
   /* ---------- Bill split ---------- */
   .sp-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
   .sp-add .btn { width: auto; }
@@ -439,6 +461,7 @@
 
 <main>
   <section class="view" id="view-expenses"></section>
+  <section class="view" id="view-tax" hidden></section>
   <section class="view" id="view-gold" hidden></section>
   <section class="view" id="view-summary" hidden></section>
   <section class="view" id="view-split" hidden></section>
@@ -524,7 +547,7 @@
     { id: 'cash',    name: 'Cash',         type: 'cash' },
   ];
   const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
-  const VIEWS = ['expenses', 'gold', 'summary', 'split', 'data'];
+  const VIEWS = ['expenses', 'tax', 'gold', 'summary', 'split', 'data'];   // 'tax' opens from the Expenses tab
 
   const TROY_OUNCE_G = 31.1034768;
   // The built-in gold price proxy (see the proxy folder).
@@ -605,6 +628,40 @@
   // The built-in address isn't saved as a setting, so a later change to it reaches everyone.
   const customProxy = v => { const url = httpsUrl(v); return url === DEFAULT_PROXY ? '' : url; };
 
+  const budgetId = category => `budget-${category}`;
+  // Amber from 80% of the limit, red once it's passed.
+  function budgetStatus(spent, limit) {
+    const left = round(limit - spent, 2), percent = round(spent / limit * 100, 6);
+    return { left, percent, level: left < 0 ? 'red' : percent >= 80 ? 'amber' : '' };
+  }
+
+  // Every word typed must match the note, the category or the amount. "12" finds RM 12.00 to
+  // RM 12.99, and "12.5" finds RM 12.50 to RM 12.59.
+  function matchesSearch(x, categoryName, f) {
+    if ((f.cat && x.category !== f.cat) || (f.from && x.date < f.from) || (f.to && x.date > f.to)) return false;
+    const text = `${x.note} ${categoryName}`.toLowerCase(), amount = x.amount.toFixed(2);
+    return f.text.toLowerCase().split(/\s+/).filter(w => w && w !== 'rm').every(w => {
+      if (text.includes(w)) return true;
+      const n = w.replace(/^rm/, '').replace(/,/g, '');
+      if (!/^\d+(\.\d*)?$/.test(n)) return false;
+      return n.includes('.') ? amount.startsWith(n) : amount.split('.')[0] === String(Number(n));
+    });
+  }
+
+  // A year's tax relief expenses, grouped by category with the largest group first.
+  function taxReliefGroups(expenses, year) {
+    const groups = new Map();
+    expenses.filter(x => x.taxRelief && yearOf(x.date) === year).sort((a, b) => a.date.localeCompare(b.date))
+      .forEach(x => groups.set(x.category, [...(groups.get(x.category) || []), x]));
+    return [...groups].map(([category, items]) => ({ category, items, total: round(sum(items, x => x.amount), 2) })).sort((a, b) => b.total - a.total);
+  }
+
+  // All gold bought, as grams of the goal's purity (10 g of 916 counts as 9.16 g of 999).
+  function goalProgress(gold, goal) {
+    const have = round(sum(gold, t => t.weight * priceFactor(t.purity)) / priceFactor(goal.purity), 3);
+    return { have, left: Math.max(0, round(goal.grams - have, 3)), percent: round(have / goal.grams * 100, 6) };
+  }
+
   // The gold price history has one entry per date. If there are several for a date, a price typed by
   // hand beats an automatic one. Then the newest typed price wins, or the first automatic one, so a
   // purchase's price doesn't move once it's saved.
@@ -672,7 +729,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoal: null,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
   }
@@ -702,7 +759,7 @@
       .map(x => ({
         id: String(x.id || uid()), date: x.date, amount: round(x.amount, 2),
         category: categories.some(c => c.id === x.category) ? x.category : 'other',
-        note: String(x.note || '').slice(0, 120), createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+        note: String(x.note || '').slice(0, 120), taxRelief: x.taxRelief === true, createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
 
     const gold = (Array.isArray(raw.gold) ? raw.gold : [])
@@ -780,6 +837,17 @@
       .filter(x => x && isISODate(x.date) && Number.isFinite(x.p999) && x.p999 > 0)
       .map(x => ({ id: priceId(x.date), date: x.date, p999: round(x.p999, 4), manual: x.manual === true, updatedAt: Number(x.updatedAt) || 0 })));
 
+    // Monthly limit per category. The ID comes from the category, so two devices can't add it twice.
+    const budgets = [...new Map((Array.isArray(raw.budgets) ? raw.budgets : [])
+      .filter(x => x && Number.isFinite(x.limit) && x.limit > 0 && categories.some(c => c.id === x.category))
+      .map(x => [x.category, { id: budgetId(x.category), category: x.category, limit: round(x.limit, 2), updatedAt: Number(x.updatedAt) || 0 }])).values()];
+
+    // The gold goal. grams: null means it was removed.
+    const gg = raw.goldGoal;
+    const goldGoal = gg && typeof gg === 'object' && (gg.grams === null || (Number.isFinite(gg.grams) && gg.grams > 0))
+      ? { grams: gg.grams === null ? null : round(gg.grams, 3), purity: gg.purity === '916' ? '916' : '999', updatedAt: Number(gg.updatedAt) || 0 }
+      : null;
+
     const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
       if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
       const people = x.people.filter((p, i, all) => p && typeof p.id === 'string' && p.id && typeof p.name === 'string' && p.name.trim() && all.findIndex(q => q?.id === p.id) === i)
@@ -803,7 +871,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -819,16 +887,21 @@
       for (const y of ys) { const x = byId.get(y.id); if (!x || stamp(y) > stamp(x)) byId.set(y.id, y); }
       return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
     };
+    const tagged = new Map([...a.expenses, ...b.expenses].filter(x => x.taxRelief).map(x => [x.id, stamp(x)]));
     return normalize({
       version: 1, deleted,
       categories: pick(a.categories, b.categories),
-      expenses: pick(a.expenses, b.expenses),
+      // A device on an older version drops the tax relief tag without editing the entry, so if both
+      // copies are otherwise the same age, keep the tag.
+      expenses: pick(a.expenses, b.expenses).map(x => (!x.taxRelief && tagged.get(x.id) === stamp(x) ? { ...x, taxRelief: true } : x)),
       gold: pick(a.gold, b.gold),
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
       balances: pick(a.balances, b.balances),
       crypto: pick(a.crypto, b.crypto),
       splits: pick(a.splits, b.splits),
+      budgets: pick(a.budgets, b.budgets),
+      goldGoal: (b.goldGoal?.updatedAt || 0) > (a.goldGoal?.updatedAt || 0) ? b.goldGoal : a.goldGoal,
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
@@ -872,6 +945,7 @@
     metric: 'left',                 // what the yearly trend chart plots
     year: new Date().getFullYear(),
     catFilter: null,
+    search: { text: '', cat: '', from: '', to: '' },   // Expenses tab search, across all years
     lastCategory: null,
   };
 
@@ -882,15 +956,16 @@
   function render() {
     for (const v of VIEWS) $(`#view-${v}`).hidden = v !== ui.view;
     document.querySelectorAll('.tabbar button').forEach(b => {
-      if (b.dataset.view === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      if (b.dataset.view === (ui.view === 'tax' ? 'expenses' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
+    $('#title').textContent = { expenses: 'Expenses', tax: 'Tax relief', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
     $('#yearSwitch').style.visibility = ui.view === 'data' ? 'hidden' : 'visible';
     $('#yearLabel').textContent = ui.year;
-    $('#fab').hidden = ui.view === 'data';
+    $('#fab').hidden = ui.view === 'data' || ui.view === 'tax';
     $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income', split: 'Split' }[ui.view] || 'Expense';
 
     if (ui.view === 'expenses') renderExpenses();
+    else if (ui.view === 'tax') renderTax();
     else if (ui.view === 'gold') renderGold();
     else if (ui.view === 'summary') renderSummary();
     else if (ui.view === 'split') renderSplits();
@@ -906,7 +981,118 @@
       </div>`).join('')}</div>`;
   }
 
+  // The search box is kept while it's being typed in, so a sync in the background can't clear it.
   function renderExpenses() {
+    const view = $('#view-expenses');
+    if (!$('#expSearch')) view.innerHTML = '<div class="search" id="expSearch"></div><div id="expBody"></div>';
+    const box = $('#expSearch');
+    if (!box.contains(document.activeElement) || !box.innerHTML) {
+      const f = ui.search, open = box.querySelector('details')?.open || f.cat || f.from || f.to;
+      box.innerHTML = `
+        <div class="field"><input type="search" name="text" placeholder="🔍 Search name, category or amount" aria-label="Search expenses by name, category or amount" value="${esc(f.text)}" autocomplete="off" enterkeyhint="search"></div>
+        <details ${open ? 'open' : ''}><summary>Filter by category or date</summary>
+          <label class="field"><span class="lbl">Category</span><select name="cat"><option value="">All categories</option>${state.categories.map(c =>
+            `<option value="${esc(c.id)}" ${c.id === f.cat ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
+          <div class="two">
+            <label class="field"><span class="lbl">From</span><input type="date" name="from" value="${esc(f.from)}"></label>
+            <label class="field"><span class="lbl">To</span><input type="date" name="to" value="${esc(f.to)}"></label>
+          </div>
+        </details>`;
+    }
+    renderExpenseBody();
+  }
+
+  const MAX_RESULTS = 200;
+  function renderExpenseBody() {
+    const f = ui.search;
+    if (!f.text.trim() && !f.cat && !f.from && !f.to) { renderExpenseYear(); return; }
+    const found = state.expenses.filter(x => matchesSearch(x, catById(x.category).name, f)).sort(byNewest);
+    $('#expBody').innerHTML = `
+      <div class="section-title"><span role="status">${found.length} found in all years · ${rm(sum(found, x => x.amount))}</span></div>
+      <button type="button" class="btn" style="margin-bottom:14px" data-action="clear-search">Clear search</button>
+      ${f.from && f.to && f.from > f.to ? '<div class="card empty">The "From" date is after the "To" date.</div>'
+        : found.length ? expenseGroupsHtml(found.slice(0, MAX_RESULTS)) : '<div class="card empty"><div class="big">🔍</div>Nothing found. Try fewer words or other dates.</div>'}
+      ${found.length > MAX_RESULTS ? `<p class="note">Showing the newest ${MAX_RESULTS}. Add a word or a date to narrow it down.</p>` : ''}`;
+  }
+
+  function expenseGroupsHtml(list) {
+    const groups = new Map();
+    list.forEach(x => { const k = x.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); });
+    return [...groups].map(([ym, items]) => `<div class="group-head"><span>${esc(monthLong(ym))}</span><span class="num">${rm(sum(items, x => x.amount))}</span></div>
+        <div class="card list">${items.map(expenseRow).join('')}</div>`).join('');
+  }
+
+  function progressHtml(label, amounts, percent, level, message) {
+    return `<div class="prog ${level}"><div class="line"><b>${label}</b><span class="num">${amounts}</span></div>
+      <div class="bar" aria-hidden="true"><span style="width:${Math.min(100, Math.max(0, percent)).toFixed(1)}%"></span></div>
+      <div class="msg num">${message}</div></div>`;
+  }
+
+  function budgetsHtml() {
+    const ym = monthKey(ui.year, ui.month);
+    const rows = state.categories.map(c => ({ c, limit: state.budgets.find(b => b.category === c.id)?.limit })).filter(x => x.limit);
+    if (!rows.length) return `<div class="section-title"><span>Monthly budgets</span></div>
+      <div class="card btn-stack"><p class="note">Set a monthly limit for each category and see how much is left.</p>
+        <button type="button" class="btn" data-action="edit-budgets">Set budgets</button></div>`;
+    return `<div class="section-title"><span>Monthly budgets</span><button type="button" style="min-height:44px" data-action="edit-budgets">Change</button></div>
+      <div class="year-switch month-switch" role="group" aria-label="Budget month">
+        <button type="button" data-action="month-prev" aria-label="Previous month">‹</button><span>${esc(monthLong(ym))}</span>
+        <button type="button" data-action="month-next" aria-label="Next month">›</button></div>
+      <div class="card" style="padding:8px 16px">${rows.map(({ c, limit }) => {
+        const spent = round(sum(state.expenses.filter(x => x.category === c.id && inMonth(x.date, ym)), x => x.amount), 2);
+        const b = budgetStatus(spent, limit);
+        return progressHtml(`${esc(c.icon)} ${esc(c.name)}`, `${rm(spent)} of ${rm(limit)}`, b.percent, b.level,
+          b.left < 0 ? `Over by ${rm(-b.left)}` : b.left === 0 ? 'Limit reached' : `${rm(b.left)} left${b.level ? `, ${Math.floor(b.percent)}% used` : ''}`);
+      }).join('')}</div>`;
+  }
+
+  function openBudgetSheet() {
+    const limitOf = id => state.budgets.find(b => b.category === id)?.limit;
+    openSheet('Monthly budgets', `<p class="note">Type a limit in RM for each month. Leave it empty for no limit.</p>
+      ${state.categories.map((c, i) => `<label class="field budget-field"><span>${esc(c.icon)} ${esc(c.name)}</span>
+        <span class="prefix"><span>RM</span><input name="limit${i}" data-category="${esc(c.id)}" inputmode="decimal" placeholder="No limit" value="${amountValue(limitOf(c.id))}" autocomplete="off"></span></label>`).join('')}`, () => {
+      const typed = [...sheetForm.querySelectorAll('[data-category]')].map(el => ({ category: el.dataset.category, raw: el.value.trim(), limit: round(parseNum(el.value), 2) }));
+      const bad = typed.find(x => x.raw && !(x.limit > 0));
+      if (bad) return `${catById(bad.category).name}: enter an amount greater than 0, or leave it empty.`;
+      for (const { category, raw, limit } of typed) {
+        if (!state.categories.some(c => c.id === category) || (raw ? limit : undefined) === limitOf(category)) continue;
+        if (raw) setBudget(category, limit); else removeBudget(category);
+      }
+      save(); render(); toast('Budgets saved');
+    });
+  }
+  function setBudget(category, limit) {
+    const id = budgetId(category);
+    state.budgets = [...state.budgets.filter(b => b.id !== id), { id, category, limit, updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }];
+  }
+  function removeBudget(category) {
+    if (!state.budgets.some(b => b.category === category)) return;
+    state.budgets = state.budgets.filter(b => b.category !== category);
+    tombstone(budgetId(category));
+  }
+
+  function taxLinkHtml() {
+    const groups = taxReliefGroups(state.expenses, ui.year), n = sum(groups, g => g.items.length);
+    return `<button type="button" class="row link-row" data-action="tab" data-view="tax">
+      <span class="avatar" style="--c:#16a34a" aria-hidden="true">📋</span>
+      <span class="row-main"><span class="row-title">Tax relief ${ui.year}</span><span class="row-sub">${n} ${n === 1 ? 'entry' : 'entries'} · tap to see the list</span></span>
+      <span class="row-amt num">${rm(sum(groups, g => g.total))}</span></button>`;
+  }
+
+  function renderTax() {
+    const groups = taxReliefGroups(state.expenses, ui.year), n = sum(groups, g => g.items.length);
+    $('#view-tax').innerHTML = `
+      <button type="button" class="btn" style="margin-bottom:14px" data-action="tab" data-view="expenses">‹ Back to Expenses</button>
+      <div class="card hero"><div class="label">Tax relief total for ${ui.year}</div>
+        <div class="value num">${rm(sum(groups, g => g.total))}</div><div class="sub">${n} ${n === 1 ? 'entry' : 'entries'}</div></div>
+      ${n ? `<button type="button" class="btn primary" style="margin-bottom:6px" data-action="export-tax">Export this list (CSV)</button>
+        ${groups.map(g => { const c = catById(g.category); return `<div class="group-head"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="num">${rm(g.total)}</span></div>
+          <div class="card list">${g.items.map(expenseRow).join('')}</div>`; }).join('')}
+        <p class="note">This adds up what you tagged. It doesn't check the official limits for each type of relief.</p>`
+        : `<div class="card empty"><div class="big">📋</div>No tax relief entries for ${ui.year}.<br>To add one, open an expense and tick <b>Counts for tax relief</b>.</div>`}`;
+  }
+
+  function renderExpenseYear() {
     const yearList = state.expenses.filter(x => yearOf(x.date) === ui.year);
     const total = sum(yearList, x => x.amount);
     const months = Array(12).fill(0);
@@ -930,25 +1116,20 @@
 
     const shown = (ui.catFilter ? yearList.filter(x => x.category === ui.catFilter) : yearList).sort(byNewest);
 
-    // Group list by month
-    const groups = new Map();
-    shown.forEach(x => { const k = x.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); });
-    const listHtml = [...groups].map(([ym, items]) => {
-      const [y, m] = ym.split('-').map(Number);
-      const label = new Date(y, m - 1, 1).toLocaleDateString('en-MY', { month: 'long', year: 'numeric' });
-      return `<div class="group-head"><span>${esc(label)}</span><span class="num">${rm(sum(items, x => x.amount))}</span></div>
-        <div class="card list">${items.map(expenseRow).join('')}</div>`;
-    }).join('');
+    const listHtml = expenseGroupsHtml(shown);
 
     const filterCat = ui.catFilter ? catById(ui.catFilter) : null;
 
-    $('#view-expenses').innerHTML = `
+    $('#expBody').innerHTML = `
       <div class="card hero">
         <div class="label">Total spent in ${ui.year}</div>
         <div class="value num">${rm(total)}</div>
         <div class="sub">${yearList.length} ${yearList.length === 1 ? 'expense' : 'expenses'}${avg ? ` · avg ${rm(avg)} / month` : ''}</div>
       </div>
       ${scanButtonHtml()}
+      ${budgetsHtml()}
+      <div class="section-title"><span>Year-end</span></div>
+      ${taxLinkHtml()}
       ${yearList.length ? `
         <div class="card">${monthChart(months)}</div>
         <div class="section-title"><span>By category</span></div>
@@ -968,7 +1149,7 @@
     return `<button type="button" class="row" data-action="edit-expense" data-id="${esc(x.id)}">
       <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
       <span class="row-main">
-        <span class="row-title">${esc(x.note || c.name)}</span>
+        <span class="row-title">${esc(x.note || c.name)}${x.taxRelief ? ' <span class="chip-tag">Tax relief</span>' : ''}</span>
         <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}</span>
       </span>
       <span class="row-amt num">${rm(x.amount)}</span>
@@ -1008,6 +1189,7 @@
         <div class="value num">${gFmt.format(y.pure)} <small>g</small></div>
         <div class="sub num">${rm(y.total)} spent · ${y.count} ${y.count === 1 ? 'purchase' : 'purchases'}</div>
       </div>
+      ${goldGoalHtml()}
       ${goldAveragesHtml()}
       ${y.count ? `
         <div class="stats">
@@ -1099,7 +1281,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.8<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.9<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1333,6 +1515,31 @@
       <span class="wide ${even ? '' : c.diff > 0 ? 'over' : 'under'}">${even ? `Same as the ${esc(t.purity)} market price`
         : `${rm(Math.abs(c.diff))}/g (${Math.abs(c.percent).toFixed(1)}%) ${c.diff > 0 ? 'above' : 'below'} the ${esc(t.purity)} market price`}</span>
     </div>`;
+  }
+
+  function goldGoalHtml() {
+    const goal = state.goldGoal?.grams ? state.goldGoal : null;
+    if (!goal) return `<div class="section-title"><span>Gold goal</span></div>
+      <div class="card btn-stack"><p class="note">Set a target in grams and watch your progress.</p>
+        <button type="button" class="btn" data-action="edit-goal">Set a gold goal</button></div>`;
+    const g = goalProgress(state.gold, goal);
+    return `<div class="section-title"><span>Gold goal</span><button type="button" style="min-height:44px" data-action="edit-goal">Change</button></div>
+      <div class="card" style="padding:8px 16px">${progressHtml(`${grams(g.have)} of ${grams(goal.grams)}`, `${Math.floor(g.percent)}%`, g.percent, '',
+        `${g.left ? `${grams(g.left)} of ${goal.purity} to go` : '🎉 Goal reached!'}<br>Counts all your gold, converted to ${goal.purity}.`)}</div>`;
+  }
+
+  function openGoalSheet() {
+    const goal = state.goldGoal?.grams ? state.goldGoal : null;
+    openSheet('Gold goal', `
+      <label class="field big-amount suffix"><input name="grams" inputmode="decimal" placeholder="20" value="${goal ? Number(goal.grams) : ''}" autocomplete="off" aria-label="Target in grams"><span>g</span></label>
+      <div class="field"><span class="lbl">Purity</span><div class="seg">${['999', '916'].map(id => `
+        <label><input type="radio" name="purity" value="${id}" ${(goal?.purity || '999') === id ? 'checked' : ''}><span>${purity(id).label}</span></label>`).join('')}</div></div>`, fd => {
+      const target = round(parseNum(fd.get('grams')), 3);
+      if (!(target > 0)) return 'Enter your target in grams.';
+      state.goldGoal = { grams: target, purity: fd.get('purity') === '916' ? '916' : '999', updatedAt: Date.now() };
+      save(); render(); toast('Gold goal saved');
+    }, goal ? { deleteAction: 'delete-goal', deleteId: '' } : {});
+    if (!goal) setTimeout(() => sheetForm.elements.namedItem('grams')?.focus(), 60);
   }
 
   function goldAveragesHtml() {
@@ -1696,7 +1903,8 @@
         </div>
       </div>
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
-      <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>`;
+      <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>
+      <label class="sp-check" style="min-height:var(--tap)"><input type="checkbox" name="taxRelief" ${x.taxRelief ? 'checked' : ''}> Counts for tax relief</label>`;
 
     openSheet(existing ? 'Edit expense' : scan ? 'Check scanned expense' : 'New expense', body, fd => {
       const amount = round(parseNum(fd.get('amount')), 2);
@@ -1706,11 +1914,12 @@
       if (!isISODate(date)) return 'Pick a date.';
       if (!state.categories.some(c => c.id === category)) return 'Pick a category.';
       const note = String(fd.get('note') || '').trim().slice(0, 120);
+      const taxRelief = fd.has('taxRelief');
 
       const now = Date.now();
       const target = existing && state.expenses.find(v => v.id === existing.id);
-      if (target) Object.assign(target, { amount, date, category, note, updatedAt: now });
-      else state.expenses.push({ id: existing?.id || uid(), amount, date, category, note, createdAt: existing?.createdAt || now, updatedAt: now });
+      if (target) Object.assign(target, { amount, date, category, note, taxRelief, updatedAt: now });
+      else state.expenses.push({ id: existing?.id || uid(), amount, date, category, note, taxRelief, createdAt: existing?.createdAt || now, updatedAt: now });
       ui.lastCategory = category;
       save();
       ui.year = yearOf(date);
@@ -2511,9 +2720,9 @@
 
   function exportCSV() {
     const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Market 999 price (RM/g)', 'Market price at purity (RM/g)',
-      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)']];
+      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
-      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), '', '', '']));
+      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '']));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
       const saved = priceOn(t.date), c = saved && comparePaid(t, saved.p999);
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
@@ -2532,6 +2741,9 @@
       rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
     if (state.cryptoValue?.value != null)
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
+    // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
+    state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
+    if (state.goldGoal?.grams) rows.push(['Gold goal', '', '', `${state.goldGoal.grams} g of ${state.goldGoal.purity}`]);
     // Price history: only the market price columns are filled in, so the amount columns still add up.
     state.prices.forEach(x => rows.push(['Gold price', x.date, x.manual ? 'Typed in' : 'Saved automatically', '', '', '', '', '', '', '', '',
       x.p999.toFixed(2), '', (x.p999 * priceFactor('916')).toFixed(2), '', '', '']));
@@ -2539,6 +2751,14 @@
     [...state.splits].sort((a, b) => a.date.localeCompare(b.date)).forEach(s => splitBill(s).shares.forEach(p =>
       rows.push(['Bill split share', s.date, s.title || 'Bill', `${p.name} (paid by ${personName(s, s.paidBy)})`, p.amount.toFixed(2), '', p.amount.toFixed(2)])));
     download(`expense-gold-${todayISO()}.csv`, '﻿' + csv(rows), 'text/csv;charset=utf-8');
+  }
+
+  function exportTaxCSV() {
+    const groups = taxReliefGroups(state.expenses, ui.year);
+    const rows = [['Category', 'Date', 'Description', 'Amount (RM)'],
+      ...groups.flatMap(g => g.items.map(x => [catById(g.category).name, x.date, x.note, x.amount.toFixed(2)])),
+      ['Total', '', '', sum(groups, g => g.total).toFixed(2)]];
+    download(`tax-relief-${ui.year}.csv`, '\uFEFF' + csv(rows), 'text/csv;charset=utf-8');
   }
 
   $('#importFile').addEventListener('change', async e => {
@@ -2558,8 +2778,9 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
+        if (next.goldGoal) next.goldGoal.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
@@ -2601,6 +2822,20 @@
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
       case 'update-app': updateApp(); break;
+      case 'edit-budgets': openBudgetSheet(); break;
+      case 'edit-goal': openGoalSheet(); break;
+      case 'delete-goal':
+        if (confirm('Remove your gold goal?')) {
+          state.goldGoal = { ...state.goldGoal, grams: null, updatedAt: Date.now() };
+          save(); sheet.close(); render(); toast('Gold goal removed');
+        }
+        break;
+      case 'clear-search':
+        ui.search = { text: '', cat: '', from: '', to: '' };
+        $('#expSearch').innerHTML = '';
+        render();
+        break;
+      case 'export-tax': exportTaxCSV(); break;
       case 'enter-price': openPriceSheet(el.dataset.date); break;
       case 'refresh-price': refreshPrice(true); break;
       case 'add-split': openSplitSheet(); break;
@@ -2656,7 +2891,9 @@
         const n = state.expenses.filter(x => x.category === id).length;
         if (!confirm(n ? `Delete “${c.name}”? Its ${n} expense${n === 1 ? '' : 's'} will move to Other.` : `Delete “${c.name}”?`)) break;
         state.expenses.forEach(x => { if (x.category === id) { x.category = 'other'; x.updatedAt = Date.now(); } });
+        removeBudget(id);
         state.categories = state.categories.filter(v => v.id !== id);
+        if (ui.search.cat === id) ui.search.cat = '';
         tombstone(id);
         if (ui.catFilter === id) ui.catFilter = null;
         save(); render();
@@ -2673,11 +2910,11 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, gold goal, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets].forEach(x => { deleted[x.id] = now; });
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
           state.accounts.forEach(a => { if (!defaultAccounts.has(a.id)) deleted[a.id] = now; });
@@ -2685,6 +2922,7 @@
           state = { ...defaultState(), settings };   // percentages and the proxy address stay
           ui.splitDraft = null;
           state.deleted = deleted;
+          state.goldGoal = { grams: null, purity: '999', updatedAt: now };
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
           [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
           save(); ui.catFilter = null; render(); toast('All data deleted');
@@ -2725,6 +2963,12 @@
     save(); render();
     toast(proxy ? 'Checking the address…' : 'Using the built-in address…');
     refreshPrice(true).then(() => toast(price.error || 'Gold price updated'));
+  });
+
+  document.addEventListener('input', e => {
+    if (!e.target.closest('#expSearch') || !(e.target.name in ui.search)) return;
+    ui.search[e.target.name] = e.target.value;
+    renderExpenseBody();
   });
 
   window.addEventListener('hashchange', () => {
