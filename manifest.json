@@ -1,13 +1,13 @@
 {
-  "name": "Expense & Gold Tracker",
-  "short_name": "Ledger",
+  "name": "Gold & Spend",
+  "short_name": "Gold & Spend",
   "description": "Personal expense and gold purchase tracker. Data stays on your device.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#0a1228",
+  "theme_color": "#0a1228",
   "icons": [
     {
       "src": "icon.png?v=2",
