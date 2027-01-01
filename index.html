@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-title" content="Ledger">
 <title>Expense &amp; Gold Tracker</title>
 <link rel="manifest" href="manifest.json">
-<link rel="icon" href="icon.png" type="image/png">
-<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="icon" href="icon.png?v=2" type="image/png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2">
 <script src="https://accounts.google.com/gsi/client" async id="gis"></script>
 <style>
   :root {
@@ -203,7 +203,7 @@
     -webkit-backdrop-filter: saturate(1.6) blur(14px);
     border-top: 1px solid var(--border);
   }
-  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); }
+  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
   .tabbar button {
     height: var(--tabbar); border: 0; background: none; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -374,6 +374,24 @@
   .acct-edit { flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 18px; }
   .acct-edit:active { background: var(--surface-2); }
   .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
+
+  /* ---------- Bill split ---------- */
+  .sp-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
+  .sp-add .btn { width: auto; }
+  .sp-person { display: inline-flex; align-items: center; min-height: 44px; padding-left: 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-weight: 600; font-size: 15px; }
+  .sp-person button, .sp-x { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); border-radius: 999px; }
+  .sp-item { border: 1px solid var(--border); border-radius: 14px; padding: 10px; margin-top: 10px; }
+  .sp-item .top { display: grid; grid-template-columns: 1fr 44px; align-items: center; gap: 4px; }
+  .sp-item .nums { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; margin: 8px 0; }
+  .sp-item .field { margin-top: 0; }
+  .sp-item .chip > span { min-height: 44px; font-size: 14px; }
+  .sp-check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; font-size: 15px; }
+  .sp-check input { width: 22px; height: 22px; accent-color: var(--gold); }
+  .settle { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; }
+  .settle + .settle { border-top: 1px solid var(--border); }
+  .settle span { min-width: 0; overflow-wrap: anywhere; }
+  .settle small { display: block; color: var(--muted); }
+  .settle b { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -391,6 +409,7 @@
   <section class="view" id="view-expenses"></section>
   <section class="view" id="view-gold" hidden></section>
   <section class="view" id="view-summary" hidden></section>
+  <section class="view" id="view-split" hidden></section>
   <section class="view" id="view-data" hidden></section>
 </main>
 
@@ -412,6 +431,10 @@
     <button type="button" data-action="tab" data-view="summary">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/></svg>
       Summary
+    </button>
+    <button type="button" data-action="tab" data-view="split">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="8" cy="8" r="3.2"/><circle cx="17" cy="9" r="2.5"/><path d="M2.5 19.5c0-3.3 2.4-5.5 5.5-5.5s5.5 2.2 5.5 5.5M16 14.2c3.2-.4 5.5 1.7 5.5 4.8"/></svg>
+      Bill split
     </button>
     <button type="button" data-action="tab" data-view="data">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>
@@ -469,7 +492,11 @@
     { id: 'cash',    name: 'Cash',         type: 'cash' },
   ];
   const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
-  const VIEWS = ['expenses', 'gold', 'summary', 'data'];
+  const VIEWS = ['expenses', 'gold', 'summary', 'split', 'data'];
+
+  const TROY_OUNCE_G = 31.1034768;
+  // Service charge and SST percentages for new splits, and the address of the gold price proxy.
+  const DEFAULT_SETTINGS = { service: 10, sst: 6, sstOnService: false, proxy: '' };
 
   const DEFAULT_CATEGORIES = [
     { id: 'food',      name: 'Food & Drinks', icon: '🍜', color: '#f97316' },
@@ -533,11 +560,51 @@
   const pureGrams = t => t.weight * purity(t.purity).factor;      // Pure gold grams = weight × purity
   const goldTotal = t => t.price + t.making;                       // Total cost = price paid + making charge
 
+  // Gold price per gram at each purity, as a share of the 999 price (916 = 999 price × 0.916).
+  const priceFactor = id => (id === '999' ? 1 : purity(id).factor);
+  const isPercent = n => Number.isFinite(n) && n >= 0 && n <= 100;
+  const httpsUrl = v => {
+    try { const u = new URL(v); return u.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(u.hostname) ? u.origin + u.pathname : ''; } catch { return ''; }
+  };
+
+  // Average price per gram of the gold bought, at the price locked on each purchase date.
+  function averageLocked(gold) {
+    const locked = gold.filter(t => t.lock999);
+    const g = sum(locked, t => t.weight * priceFactor(t.purity));   // grams of 999-equivalent gold
+    return { count: locked.length, grams: g, avg999: g ? sum(locked, t => t.weight * priceFactor(t.purity) * t.lock999) / g : null };
+  }
+
+  // Work out a bill in sen. Each item is shared equally by its people, and the charges follow what
+  // each person ordered. Leftover sen go to the largest remainders, so shares add up to the total.
+  function splitBill(s) {
+    const lines = s.items.map(x => Math.round(x.qty * x.price * 100));
+    const subtotal = sum(lines, v => v);
+    const service = Math.round(subtotal * s.service / 100);
+    const sst = Math.round((subtotal + (s.sstOnService ? service : 0)) * s.sst / 100);
+    const total = subtotal + service + sst;
+    const own = new Map(s.people.map(p => [p.id, 0]));
+    let unassigned = 0;
+    s.items.forEach((x, i) => {
+      if (!x.who.length) unassigned += lines[i];
+      x.who.forEach(id => own.set(id, own.get(id) + lines[i] / x.who.length));
+    });
+    const exact = s.people.map(p => (subtotal ? own.get(p.id) * total / subtotal : 0));
+    const shares = exact.map(v => Math.floor(v + 1e-6));
+    let left = Math.round(sum(exact, v => v)) - sum(shares, v => v);
+    exact.map((v, i) => [v - shares[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])
+      .forEach(([, i]) => { if (left > 0) { shares[i]++; left--; } });
+    return {
+      subtotal: subtotal / 100, service: service / 100, sst: sst / 100, total: total / 100, unassigned: unassigned / 100,
+      shares: s.people.map((p, i) => ({ ...p, items: own.get(p.id) / 100, amount: shares[i] / 100 })),
+    };
+  }
+
   /* ================= State & storage ================= */
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, deleted: {},
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [],
+      settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
   }
 
@@ -577,7 +644,10 @@
         type: t.type === 'bar' ? 'bar' : 'jewelry',
         tag: t.tag in GOLD_TAGS ? t.tag : defaultTag(t.type === 'bar' ? 'bar' : 'jewelry'),
         price: round(t.price, 2), making: Number.isFinite(t.making) && t.making > 0 ? round(t.making, 2) : 0,
-        item: String(t.item || '').slice(0, 60), createdAt: Number(t.createdAt) || 0, updatedAt: Number(t.updatedAt) || 0,
+        item: String(t.item || '').slice(0, 60),
+        // The 999 price per gram on the purchase date. It only counts for the date it was locked for.
+        ...(Number.isFinite(t.lock999) && t.lock999 > 0 && t.lockDate === t.date ? { lock999: round(t.lock999, 4), lockDate: t.date } : { lock999: null, lockDate: null }),
+        createdAt: Number(t.createdAt) || 0, updatedAt: Number(t.updatedAt) || 0,
       }));
 
     // Deletion markers ({ id: deletedAt }) so a merge never brings a deleted entry back.
@@ -634,7 +704,30 @@
       ? { value: cv.value === null ? null : round(cv.value, 2), date: isISODate(cv.date) ? cv.date : null, updatedAt: Number(cv.updatedAt) || 0 }
       : null;
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, deleted };
+    const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
+      if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
+      const people = x.people.filter((p, i, all) => p && typeof p.id === 'string' && p.id && typeof p.name === 'string' && p.name.trim() && all.findIndex(q => q?.id === p.id) === i)
+        .map(p => ({ id: p.id, name: p.name.trim().slice(0, 30) }));
+      const items = x.items.filter(i => i && Number.isFinite(i.qty) && i.qty > 0 && Number.isFinite(i.price) && i.price >= 0).map(i => ({
+        name: String(i.name || '').slice(0, 60), qty: i.qty, price: round(i.price, 2),
+        who: people.map(p => p.id).filter(id => Array.isArray(i.who) && i.who.includes(id)),
+      }));
+      if (!people.length || !items.length) return null;
+      return {
+        id: String(x.id || uid()), title: String(x.title || '').slice(0, 60), date: x.date, people, items,
+        service: isPercent(x.service) ? x.service : 0, sst: isPercent(x.sst) ? x.sst : 0, sstOnService: x.sstOnService === true,
+        paidBy: people.some(p => p.id === x.paidBy) ? x.paidBy : people[0].id,
+        createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+      };
+    }).filter(Boolean);
+
+    const rs = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+    const settings = {
+      service: isPercent(rs.service) ? rs.service : DEFAULT_SETTINGS.service, sst: isPercent(rs.sst) ? rs.sst : DEFAULT_SETTINGS.sst,
+      sstOnService: rs.sstOnService === true, proxy: httpsUrl(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
+    };
+
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -650,15 +743,24 @@
       for (const y of ys) { const x = byId.get(y.id); if (!x || stamp(y) > stamp(x)) byId.set(y.id, y); }
       return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
     };
+    // Locking a price doesn't count as an edit, so carry it over from either copy. If the two copies
+    // locked different prices, both devices settle on the same one.
+    const withLock = t => {
+      const locks = [a, b].map(d => d.gold.find(x => x.id === t.id))
+        .filter(x => x && x.lock999 && x.date === t.date && (!t.lock999 || stamp(x) === stamp(t))).map(x => x.lock999);
+      return locks.length ? { ...t, lock999: Math.min(...locks), lockDate: t.date } : t;
+    };
     return normalize({
       version: 1, deleted,
       categories: pick(a.categories, b.categories),
       expenses: pick(a.expenses, b.expenses),
-      gold: pick(a.gold, b.gold),
+      gold: pick(a.gold, b.gold).map(withLock),
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
       balances: pick(a.balances, b.balances),
       crypto: pick(a.crypto, b.crypto),
+      splits: pick(a.splits, b.splits),
+      settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
     });
   }
@@ -712,15 +814,16 @@
     document.querySelectorAll('.tabbar button').forEach(b => {
       if (b.dataset.view === ui.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', summary: 'Summary', data: 'Settings' }[ui.view];
+    $('#title').textContent = { expenses: 'Expenses', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
     $('#yearSwitch').style.visibility = ui.view === 'data' ? 'hidden' : 'visible';
     $('#yearLabel').textContent = ui.year;
     $('#fab').hidden = ui.view === 'data';
-    $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income' }[ui.view] || 'Expense';
+    $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income', split: 'Split' }[ui.view] || 'Expense';
 
     if (ui.view === 'expenses') renderExpenses();
     else if (ui.view === 'gold') renderGold();
     else if (ui.view === 'summary') renderSummary();
+    else if (ui.view === 'split') renderSplits();
     else renderData();
   }
 
@@ -864,7 +967,7 @@
         <span class="row-title">${esc(t.item || GOLD_TYPES[t.type].label)} <span class="chip-tag">${GOLD_TYPES[t.type].label}</span> <span class="chip-tag ${t.tag}">${GOLD_TAGS[t.tag].label}</span></span>
         <span class="row-sub num">${esc(dateLabel(t.date))} · ${grams(t.weight)} · <b>${grams(pureGrams(t))} pure</b></span>
       </span>
-      <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}</span>
+      <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}${t.lock999 ? `<small title="Gold price on the purchase date">locked ${rm(t.lock999 * priceFactor(t.purity))}/g</small>` : ''}</span>
     </button>`;
   }
 
@@ -886,6 +989,21 @@
         </form>
       </div>
 
+      <div class="section-title"><span>Bill split defaults</span></div>
+      <form class="card" id="billDefaultsForm" autocomplete="off" novalidate>
+        <p class="note">Used for new splits. Past splits keep their own percentages.</p>
+        ${chargeFieldsHtml(state.settings)}
+        <button class="btn" type="submit" style="margin-top:12px">Save defaults</button>
+      </form>
+
+      <div class="section-title"><span>Gold price</span></div>
+      <form class="card" id="proxyForm" autocomplete="off" novalidate>
+        <label class="field" style="margin-top:0"><span class="lbl">Price proxy address</span>
+          <input name="proxy" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://gold-price-proxy.….workers.dev" value="${esc(state.settings.proxy)}"></label>
+        <p class="field-hint">The app gets gold prices through this address. Setup steps are in the project's proxy folder.</p>
+        <button class="btn" type="submit" style="margin-top:12px">Save address</button>
+      </form>
+
       <div class="section-title"><span>Google Drive sync</span></div>
       <div class="card btn-stack" id="syncCard">${syncCardHtml()}</div>
 
@@ -903,7 +1021,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.3<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.4<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1015,6 +1133,8 @@
         ${trendChart(values, ui.month)}
       </div>
 
+      ${goldPriceHtml()}
+
       <div class="section-title"><span>Income · ${esc(mon)}</span><button type="button" data-action="add-income">+ Add</button></div>
       ${incomeList.length ? `<div class="card list">${incomeList.map(incomeRow).join('')}</div>`
         : `<div class="card empty" style="padding:20px 16px">No income logged for ${esc(monthLong(ym))}.</div>`}
@@ -1038,6 +1158,263 @@
       <div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="crypto-value">Update value</button><button type="button" class="btn" data-action="add-crypto">+ Purchase</button></div>
       ${state.cryptoValue?.date && cv != null ? `<p class="note" style="margin:-6px 4px 14px">Value last updated ${esc(dateLabel(state.cryptoValue.date))} ${esc(state.cryptoValue.date.slice(0, 4))}.</p>` : ''}
       ${cryptoYear.length ? `<div class="card list">${cryptoYear.map(cryptoRow).join('')}</div>` : ''}`;
+  }
+
+  /* ================= Gold price ================= */
+  // Prices come through the proxy in Settings. The latest one is kept on this device and refreshed
+  // once a day. Each purchase then locks the price of its own date, and keeps it.
+  const PRICE_KEY = 'expense-gold-tracker/price';
+  const readPrice = raw => (raw && raw.xauusd > 0 && raw.usdmyr > 0 && isISODate(raw.day) ? raw : null);
+  const price = { latest: readPrice(readJSON(localStorage, PRICE_KEY)), busy: false, error: '', locking: false, noPrice: new Set() };
+  const per999 = p => p.xauusd * p.usdmyr / TROY_OUNCE_G;
+
+  async function fetchPrice(date) {
+    const res = await fetch(state.settings.proxy + (date ? `?date=${date}` : ''), { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw Object.assign(new Error(`the proxy answered ${res.status}`), { status: res.status });
+    const p = await res.json();
+    if (!(Number.isFinite(p?.xauusd) && p.xauusd > 0 && Number.isFinite(p.usdmyr) && p.usdmyr > 0)) throw new Error('the proxy sent no price');
+    return p;
+  }
+
+  async function refreshPrice(force = false) {
+    if (!state.settings.proxy || price.busy) return;
+    if (force || price.latest?.day !== todayISO()) {
+      price.busy = true;
+      if (ui.view === 'summary') render();
+      try {
+        const p = await fetchPrice();
+        price.latest = { day: todayISO(), at: Date.now(), xauusd: p.xauusd, usdmyr: p.usdmyr };
+        price.error = '';
+        try { localStorage.setItem(PRICE_KEY, JSON.stringify(price.latest)); } catch { /* storage full: keep it in memory */ }
+      } catch (err) {
+        price.error = navigator.onLine ? `Couldn't update the price: ${err.message}.` : "You're offline, so the price wasn't updated.";
+      }
+      price.busy = false;
+      if (ui.view === 'summary') render();
+    }
+    await lockPrices();
+  }
+
+  // Lock the price for every purchase that doesn't have one yet.
+  async function lockPrices() {
+    if (!state.settings.proxy || price.locking) return;
+    price.locking = true;
+    let changed = false;
+    try {
+      for (;;) {
+        const today = todayISO();
+        const next = state.gold.find(t => !t.lock999 && t.date <= today && !price.noPrice.has(t.date));
+        if (!next) break;
+        const date = next.date;
+        try {
+          if (date === today && price.latest?.day !== today) break;   // wait for today's price
+          const value = round(per999(date === today ? price.latest : await fetchPrice(date)), 4);
+          state.gold.forEach(t => { if (!t.lock999 && t.date === date) { t.lock999 = value; t.lockDate = date; changed = true; } });
+        } catch (err) {
+          if (err.status !== 404) break;   // try again next time
+          price.noPrice.add(date);
+        }
+      }
+    } finally { price.locking = false; }
+    if (changed) { save(); if (ui.view !== 'data') render(); }
+  }
+
+  function goldPriceHtml() {
+    const p = price.latest, a = averageLocked(state.gold);
+    const now = p ? per999(p) : null;
+    const diff = now && a.avg999 ? now - a.avg999 : null;
+    const missing = state.gold.length - a.count;
+    const title = `<div class="section-title"><span>Gold price</span>${state.settings.proxy ? `<button type="button" data-action="refresh-price" ${price.busy ? 'disabled' : ''}>${price.busy ? 'Updating…' : 'Refresh'}</button>` : ''}</div>`;
+    const when = p && `${p.day === todayISO() ? 'Today' : dateLabel(p.day)}${p.at ? `, ${new Date(p.at).toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' })}` : ''}`;
+    return `${title}
+      ${p ? `
+        <div class="stats" style="margin-bottom:10px">
+          <div class="stat"><div class="k">999 per gram</div><div class="v num">${rm(now)}</div><div class="s">${esc(when)}</div></div>
+          <div class="stat"><div class="k">916 per gram</div><div class="v num">${rm(now * 0.916)}</div><div class="s">999 price × 0.916</div></div>
+        </div>
+        <p class="note num" style="margin:0 4px 12px">XAU/USD ${p.xauusd.toLocaleString('en-US', { style: 'currency', currency: 'USD' })} per oz × ${p.usdmyr.toFixed(4)} USD→MYR</p>`
+        : `<div class="card empty" style="padding:20px 16px">${!state.settings.proxy ? 'Add your price proxy address in <b>Settings</b> to see today\'s gold price.' : price.busy ? 'Getting today\'s price…' : 'No gold price yet.'}</div>`}
+      ${price.error ? `<p class="note" role="status" style="margin:0 4px 12px;color:var(--danger)">${esc(price.error)}</p>` : ''}
+      ${a.avg999 ? `
+        <div class="stats" style="margin-bottom:10px">
+          <div class="stat"><div class="k">Average cost, 999</div><div class="v num">${rm(a.avg999)}</div><div class="s num">${diff == null ? 'per gram' : `today <span class="${signCls(diff)}">${srm(diff)}</span>/g`}</div></div>
+          <div class="stat"><div class="k">Average cost, 916</div><div class="v num">${rm(a.avg999 * 0.916)}</div><div class="s num">${diff == null ? 'per gram' : `today <span class="${signCls(diff)}">${srm(diff * 0.916)}</span>/g`}</div></div>
+        </div>` : ''}
+      ${state.gold.length ? `<p class="note" style="margin:0 4px 14px">Average cost uses the gold price locked on each purchase date, weighted by grams. Making charges aren't included.${missing ? ` ${missing} of ${state.gold.length} purchases ${missing === 1 ? 'has' : 'have'} no locked price yet. You can enter one by editing the purchase.` : ''}</p>` : ''}`;
+  }
+
+  /* ================= Bill split ================= */
+  const pct = n => `${Number(n)}%`;
+  const personName = (s, id) => s.people.find(p => p.id === id)?.name || '';
+
+  function chargeFieldsHtml(s) {
+    return `<div class="two">
+        <label class="field"><span class="lbl">Service charge</span><span class="suffix" style="display:block"><input name="service" inputmode="decimal" placeholder="0" value="${esc(s.service)}"><span>%</span></span></label>
+        <label class="field"><span class="lbl">SST</span><span class="suffix" style="display:block"><input name="sst" inputmode="decimal" placeholder="0" value="${esc(s.sst)}"><span>%</span></span></label>
+      </div>
+      <label class="sp-check"><input type="checkbox" name="sstOnService" ${s.sstOnService ? 'checked' : ''}> Charge SST on the service charge too</label>`;
+  }
+  // An empty percentage means no charge.
+  const readPct = v => (String(v ?? '').trim() === '' ? 0 : parseNum(String(v).replace('%', '')));
+
+  function renderSplits() {
+    const list = state.splits.filter(s => yearOf(s.date) === ui.year).sort(byNewest);
+    $('#view-split').innerHTML = `
+      ${ui.splitDraft ? `<button type="button" class="btn" style="margin-bottom:14px" data-action="add-split">Continue unsaved split</button>` : ''}
+      <div class="section-title"><span>Splits in ${ui.year}</span></div>
+      ${list.length ? `<div class="card list">${list.map(s => `
+        <button type="button" class="row" data-action="view-split" data-id="${esc(s.id)}">
+          <span class="avatar" style="--c:#0ea5e9" aria-hidden="true">🧾</span>
+          <span class="row-main"><span class="row-title">${esc(s.title || 'Bill')}</span>
+            <span class="row-sub">${esc(dateLabel(s.date))} · ${s.people.length} ${s.people.length === 1 ? 'person' : 'people'} · paid by ${esc(personName(s, s.paidBy))}</span></span>
+          <span class="row-amt num">${rm(splitBill(s).total)}</span>
+        </button>`).join('')}</div>`
+        : `<div class="card empty"><div class="big">🧾</div>No bill splits for ${ui.year}.<br>Tap <b>+ Split</b> to start one.</div>`}`;
+  }
+
+  function splitResultHtml(s) {
+    const b = splitBill(s), payer = personName(s, s.paidBy);
+    const owing = b.shares.filter(p => p.id !== s.paidBy && p.amount > 0);
+    return `<div class="calc num">
+        <span>Items</span><b>${rm(b.subtotal)}</b>
+        ${s.service ? `<span>Service charge (${pct(s.service)})</span><b>${rm(b.service)}</b>` : ''}
+        ${s.sst ? `<span>SST (${pct(s.sst)})</span><b>${rm(b.sst)}</b>` : ''}
+        <span class="total">Total</span><b class="total">${rm(b.total)}</b>
+      </div>
+      ${b.unassigned ? `<p class="field-hint warn">${rm(b.unassigned)} of items isn't assigned to anyone yet.</p>` : ''}
+      <div class="section-title"><span>Each person's share</span></div>
+      ${b.shares.map(p => `<div class="settle num"><span>${esc(p.name)}<small>${rm(p.items)} of items</small></span><b>${rm(p.amount)}</b></div>`).join('')}
+      <div class="section-title"><span>Settle up</span></div>
+      ${b.unassigned ? '<p class="note">Assign every item first.</p>'
+        : owing.map(p => `<div class="settle num"><span>${esc(p.name)} pays ${esc(payer)}</span><b>${rm(p.amount)}</b></div>`).join('') || '<p class="note">Nobody owes anything.</p>'}`;
+  }
+
+  function openSplitView(s) {
+    openSheet(s.title || 'Bill', `
+      <p class="note">${esc(dateLabel(s.date))} ${yearOf(s.date)} · paid by ${esc(personName(s, s.paidBy))}</p>
+      <div class="section-title"><span>Items</span></div>
+      ${s.items.map(x => `<div class="settle num"><span>${esc(x.name || 'Item')}<small>${Number(x.qty)} × ${rm(x.price)} · ${esc(x.who.map(id => personName(s, id)).join(', ') || 'nobody')}</small></span><b>${rm(round(x.qty * x.price, 2))}</b></div>`).join('')}
+      ${splitResultHtml(s)}`, () => {
+      // Wait until this sheet has closed, because closing clears the form.
+      sheet.addEventListener('close', () => { const x = state.splits.find(v => v.id === s.id); if (x) openSplitSheet(x); }, { once: true });
+    },
+    { deleteAction: 'delete-split', deleteId: s.id, submitLabel: 'Edit' });
+  }
+
+  // The split being edited. Number fields stay as typed text until they're read by splitFromDraft.
+  let draft = null;
+  const draftItem = () => ({ name: '', qty: '1', price: '', who: [] });
+  const splitFromDraft = d => ({
+    people: d.people, paidBy: d.paidBy, sstOnService: d.sstOnService, service: readPct(d.service), sst: readPct(d.sst),
+    items: d.items.map(x => ({ name: x.name.trim().slice(0, 60), qty: parseNum(x.qty), price: round(parseNum(x.price), 2), who: x.who })),
+  });
+  const isBlankItem = x => !x.name.trim() && !String(x.price).trim();
+
+  function openSplitSheet(existing) {
+    if (existing) {
+      draft = { ...structuredClone(existing), items: existing.items.map(x => ({ ...x, qty: String(x.qty), price: amountValue(x.price), who: [...x.who] })) };
+    } else {
+      const me = { id: uid().slice(0, 8), name: 'Me' };
+      const { service, sst, sstOnService } = state.settings;
+      draft = ui.splitDraft ||= { title: '', date: defaultDateForYear(), people: [me], paidBy: me.id, items: [draftItem()], service, sst, sstOnService };
+    }
+    openSheet(existing ? 'Edit split' : 'New split', `
+      <label class="field"><span class="lbl">Name (optional)</span><input name="title" maxlength="60" placeholder="e.g. Dinner at Nando's" value="${esc(draft.title)}" autocomplete="off"></label>
+      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(draft.date)}"></label>
+      <div class="field"><span class="lbl">People</span><div class="chips" id="spPeople"></div>
+        <div class="sp-add"><input id="spName" maxlength="30" placeholder="Add a person" aria-label="Person's name" autocomplete="off" enterkeyhint="done"><button type="button" class="btn" data-sp="add-person">Add</button></div></div>
+      <div class="field"><span class="lbl">Items</span><div id="spItems"></div>
+        <button type="button" class="btn" style="margin-top:10px" data-sp="add-item">+ Add item</button></div>
+      ${chargeFieldsHtml(draft)}
+      <label class="field"><span class="lbl">Who paid the bill?</span><select name="paidBy" id="spPayer"></select></label>
+      <div id="spResult" aria-live="polite"></div>
+      ${existing ? '' : '<button type="button" class="btn" style="margin-top:14px" data-sp="discard">Discard this split</button>'}`, () => {
+      const d = draft;
+      if ($('#spName').value.trim()) return 'Tap Add to add the person you typed, or clear the name.';
+      if (!isISODate(d.date)) return 'Pick a date.';
+      const items = d.items.filter(x => !isBlankItem(x));
+      if (!items.length) return 'Add at least one item.';
+      const rec = splitFromDraft({ ...d, items });
+      for (const [i, x] of rec.items.entries()) {
+        const label = x.name || `Item ${i + 1}`;
+        if (!(x.qty > 0)) return `${label}: enter a quantity greater than 0.`;
+        if (!(x.price >= 0)) return `${label}: enter the price.`;
+        if (!x.who.length) return `${label}: pick who shares it.`;
+      }
+      if (!isPercent(rec.service) || !isPercent(rec.sst)) return 'Service charge and SST must be between 0 and 100.';
+      upsert(state.splits, existing, { ...rec, title: d.title.trim().slice(0, 60), date: d.date });
+      if (!existing) ui.splitDraft = null;
+      save(); ui.year = yearOf(d.date); render();
+      toast(existing ? 'Split updated' : 'Split saved');
+    }, { onInput: onSplitInput });
+    drawSplitForm();
+  }
+
+  function drawSplitForm() {
+    $('#spPeople').innerHTML = draft.people.map(p => `<span class="sp-person">${esc(p.name)}<button type="button" data-sp="del-person" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">✕</button></span>`).join('');
+    $('#spPayer').innerHTML = draft.people.map(p => `<option value="${esc(p.id)}" ${p.id === draft.paidBy ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    $('#spItems').innerHTML = draft.items.map((x, i) => `<div class="sp-item" data-i="${i}">
+      <div class="top field"><input data-k="name" maxlength="60" placeholder="Item ${i + 1}" aria-label="Item ${i + 1} name" value="${esc(x.name)}" autocomplete="off"><button type="button" class="sp-x" data-sp="del-item" aria-label="Remove item ${i + 1}">✕</button></div>
+      <div class="nums">
+        <label class="field"><span class="lbl">Quantity</span><input data-k="qty" inputmode="decimal" value="${esc(x.qty)}" autocomplete="off"></label>
+        <label class="field"><span class="lbl">Price each</span><span class="prefix" style="display:block"><span>RM</span><input data-k="price" inputmode="decimal" placeholder="0.00" value="${esc(x.price)}" autocomplete="off"></span></label>
+      </div>
+      <div class="chips" role="group" aria-label="Who shares item ${i + 1}">
+        ${draft.people.map(p => `<label class="chip"><input type="checkbox" data-k="who" value="${esc(p.id)}" ${x.who.includes(p.id) ? 'checked' : ''}><span>${esc(p.name)}</span></label>`).join('')}
+        ${draft.people.length > 1 ? '<button type="button" class="filter-pill" style="padding:0 14px;min-height:44px" data-sp="everyone">Everyone</button>' : ''}
+      </div></div>`).join('');
+    drawSplitResult();
+  }
+
+  // While typing, treat unfinished numbers as 0.
+  function drawSplitResult() {
+    const s = splitFromDraft(draft);
+    s.items.forEach(x => { if (!(x.qty > 0)) x.qty = 0; if (!(x.price >= 0)) x.price = 0; });
+    if (!isPercent(s.service)) s.service = 0;
+    if (!isPercent(s.sst)) s.sst = 0;
+    $('#spResult').innerHTML = splitResultHtml(s);
+  }
+
+  function onSplitInput(e) {
+    if (!e || e.target.id === 'spName') return;
+    const { name, value, checked, dataset } = e.target;
+    if (dataset.k) {
+      const item = draft.items[e.target.closest('.sp-item').dataset.i];
+      if (dataset.k === 'who') item.who = checked ? [...item.who, value] : item.who.filter(id => id !== value);
+      else item[dataset.k] = value;
+    } else if (name === 'sstOnService') draft.sstOnService = checked;
+    else if (['title', 'date', 'service', 'sst', 'paidBy'].includes(name)) draft[name] = value;
+    drawSplitResult();
+  }
+
+  function onSplitClick(el) {
+    const i = Number(el.closest('.sp-item')?.dataset.i);
+    switch (el.dataset.sp) {
+      case 'add-person': {
+        const input = $('#spName'), name = input.value.trim().slice(0, 30);
+        if (!name) { input.focus(); return; }
+        if (draft.people.some(p => p.name.toLowerCase() === name.toLowerCase())) { toast(`${name} is already in this split`); return; }
+        draft.people.push({ id: uid().slice(0, 8), name });
+        input.value = ''; input.focus();
+        break;
+      }
+      case 'del-person': {
+        const id = el.dataset.id;
+        if (draft.people.length === 1) { toast('A split needs at least one person'); return; }
+        draft.people = draft.people.filter(p => p.id !== id);
+        draft.items.forEach(x => { x.who = x.who.filter(v => v !== id); });
+        if (draft.paidBy === id) draft.paidBy = draft.people[0].id;
+        break;
+      }
+      case 'add-item': draft.items.push(draftItem()); break;
+      case 'del-item': draft.items.splice(i, 1); break;
+      case 'everyone': draft.items[i].who = draft.people.map(p => p.id); break;
+      case 'discard':
+        if (!confirm('Discard this split?')) return;
+        ui.splitDraft = null; sheet.close(); render(); return;
+    }
+    drawSplitForm();
+    if (el.dataset.sp === 'add-item') $('#spItems .sp-item:last-child input').focus();
   }
 
   function accountRow(a, ym) {
@@ -1092,14 +1469,14 @@
   const sheetForm = $('#sheetForm');
   let submitHandler = null;
 
-  function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput } = {}) {
+  function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput, submitLabel = 'Save' } = {}) {
     sheetForm.innerHTML = `
       ${sheetHeadHtml(title)}
       ${bodyHtml}
       <p class="form-error" id="formError" role="alert" hidden></p>
       <div class="sheet-actions ${deleteAction ? '' : 'single'}">
         ${deleteAction ? `<button type="button" class="btn danger" data-action="${deleteAction}" data-id="${esc(deleteId)}">Delete</button>` : ''}
-        <button type="submit" class="btn primary">Save</button>
+        <button type="submit" class="btn primary">${submitLabel}</button>
       </div>`;
     submitHandler = onSubmit;
     sheetForm.oninput = onInput || null;
@@ -1123,6 +1500,10 @@
       return;
     }
     sheet.close();
+  });
+  sheetForm.addEventListener('click', e => { const el = e.target.closest('[data-sp]'); if (el) onSplitClick(el); });
+  sheetForm.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.id === 'spName') { e.preventDefault(); sheetForm.querySelector('[data-sp="add-person"]').click(); }
   });
   sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });   // tap backdrop to close
   sheet.addEventListener('close', () => { submitHandler = null; sheetForm.innerHTML = ''; endScan(); });
@@ -1183,6 +1564,7 @@
     // The tag follows the type (jewelry → spending, bar → saving) until the user picks one.
     let tagChosen = !!existing && existing.tag !== defaultTag(existing.type);
     const num = (v, dp) => (v === '' || v == null ? '' : Number(v).toFixed(dp));
+    const lockShown = num(t.lock999, 2);
     const body = `
       <div class="field"><span class="lbl">Type</span>
         <div class="seg">
@@ -1212,6 +1594,9 @@
           <span class="prefix" style="display:block"><span>RM</span><input name="making" inputmode="decimal" placeholder="0.00" value="${t.making ? num(t.making, 2) : ''}" autocomplete="off"></span></label>
       </div>
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(t.date)}" required></label>
+      <label class="field"><span class="lbl">999 gold price on that date, per gram</span>
+        <span class="prefix" style="display:block"><span>RM</span><input name="lock" inputmode="decimal" placeholder="Filled in automatically" value="${lockShown}" autocomplete="off"></span></label>
+      <p class="field-hint">Locked for this purchase and used for your average cost. Leave it empty to look it up.</p>
       <div class="calc num" id="goldCalc" aria-live="polite"></div>`;
 
     const updateCalc = e => {
@@ -1251,7 +1636,16 @@
       if (!PURITIES.some(x => x.id === p)) return 'Pick a purity.';
       const item = String(fd.get('item') || '').trim().slice(0, 60);
 
-      const rec = { weight, price, making, date, purity: p, type, tag, item };
+      // Keep the locked price unless the user typed another one. A new date needs a new price.
+      const lockRaw = String(fd.get('lock') || '').trim();
+      let lock999 = null;
+      if (lockRaw && lockRaw === lockShown) lock999 = date === t.date ? t.lock999 : null;
+      else if (lockRaw) {
+        lock999 = round(parseNum(lockRaw), 4);
+        if (!(lock999 > 0)) return 'Enter the gold price per gram, or leave it empty.';
+      }
+
+      const rec = { weight, price, making, date, purity: p, type, tag, item, lock999, lockDate: lock999 ? date : null };
       const now = Date.now();
       const target = existing && state.gold.find(v => v.id === existing.id);
       if (target) Object.assign(target, rec, { updatedAt: now });
@@ -1260,6 +1654,7 @@
       ui.year = yearOf(date);
       render();
       toast(existing ? 'Purchase updated' : `Saved ${grams(weight * purity(p).factor)} pure gold`);
+      refreshPrice();
     }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-gold', deleteId: existing.id } : {}) });
   }
 
@@ -1644,6 +2039,7 @@
       saveMeta();
       sync.lastSynced = Date.now();
       setSync('idle');
+      refreshPrice();   // the proxy address or new purchases may have just arrived
     } catch (err) {
       if (sync.meta !== meta) return;
       console.error('Drive sync failed', err);
@@ -1952,12 +2348,13 @@
   const csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\r\n');
 
   function exportCSV() {
-    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag']];
+    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Locked 999 price (RM/g)', 'Locked price at purity (RM/g)']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
       rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), '', '', '']));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t =>
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
-        t.weight, purity(t.purity).factor, round(pureGrams(t), 3), GOLD_TAGS[t.tag].label]));
+        t.weight, purity(t.purity).factor, round(pureGrams(t), 3), GOLD_TAGS[t.tag].label,
+        t.lock999 ? t.lock999.toFixed(2) : '', t.lock999 ? (t.lock999 * priceFactor(t.purity)).toFixed(2) : '']));
     [...state.income].sort((a, b) => a.month.localeCompare(b.month)).forEach(x =>
       rows.push(['Income', x.month, INCOME_TYPES[x.type].label, x.name, x.amount.toFixed(2), '', x.amount.toFixed(2)]));
     const order = Object.keys(ACCOUNT_TYPES).flatMap(type => state.accounts.filter(a => a.type === type).map(a => a.id));
@@ -1969,6 +2366,9 @@
       rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
     if (state.cryptoValue?.value != null)
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
+    // One row per person, so each split's rows add up to its total.
+    [...state.splits].sort((a, b) => a.date.localeCompare(b.date)).forEach(s => splitBill(s).shares.forEach(p =>
+      rows.push(['Bill split share', s.date, s.title || 'Bill', `${p.name} (paid by ${personName(s, s.paidBy)})`, p.amount.toFixed(2), '', p.amount.toFixed(2)])));
     download(`expense-gold-${todayISO()}.csv`, '﻿' + csv(rows), 'text/csv;charset=utf-8');
   }
 
@@ -1979,7 +2379,7 @@
     try {
       const raw = JSON.parse(await file.text());
       const next = normalize(raw);
-      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} account balances and ${next.crypto.length} crypto purchases`;
+      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} account balances, ${next.crypto.length} crypto purchases and ${next.splits.length} bill splits`;
       if (!confirm(signedIn()
         ? `Restore ${counts}?\n\nThey will be merged with the entries already in the app and in Google Drive.`
         : `Restore ${counts}?\n\nThis replaces everything currently in the app.`)) return;
@@ -1989,16 +2389,19 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
+        if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
+        if (!raw.settings) next.settings = state.settings;   // older backups have none
         state = next;
       }
       save();
       ui.catFilter = null;
       render();
       toast('Backup restored');
+      refreshPrice();
     } catch (err) {
       alert(`Couldn't restore that file: ${err.message}`);
     }
@@ -2020,7 +2423,7 @@
       case 'tab': go(el.dataset.view); break;
       case 'year-prev': ui.year--; ui.catFilter = null; render(); break;
       case 'year-next': ui.year++; ui.catFilter = null; render(); break;
-      case 'fab': ui.view === 'gold' ? openGoldSheet() : ui.view === 'summary' ? openIncomeSheet() : openExpenseSheet(); break;
+      case 'fab': ui.view === 'gold' ? openGoldSheet() : ui.view === 'summary' ? openIncomeSheet() : ui.view === 'split' ? openSplitSheet() : openExpenseSheet(); break;
       case 'month-prev': shiftMonth(-1); break;
       case 'month-next': shiftMonth(1); break;
       case 'pick-month': ui.month = Number(el.dataset.month); render(); break;
@@ -2028,6 +2431,9 @@
       case 'add-income': openIncomeSheet(); break;
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
+      case 'refresh-price': refreshPrice(true); break;
+      case 'add-split': openSplitSheet(); break;
+      case 'view-split': { const x = state.splits.find(v => v.id === id); if (x) openSplitView(x); break; }
       case 'add-account': openAccountSheet(); break;
       case 'edit-account': { const a = accountById(id); if (a) openAccountSheet(a); break; }
       case 'delete-account': {
@@ -2048,8 +2454,9 @@
       case 'crypto-value': openCryptoValueSheet(); break;
       case 'delete-income':
       case 'delete-balance':
-      case 'delete-crypto': {
-        const [list, what] = { 'delete-income': ['income', 'income'], 'delete-balance': ['balances', 'balance'], 'delete-crypto': ['crypto', 'crypto purchase'] }[action];
+      case 'delete-crypto':
+      case 'delete-split': {
+        const [list, what] = { 'delete-income': ['income', 'income'], 'delete-balance': ['balances', 'balance'], 'delete-crypto': ['crypto', 'crypto purchase'], 'delete-split': ['splits', 'split'] }[action];
         if (confirm(`Delete this ${what}?`)) {
           state[list] = state[list].filter(x => x.id !== id);
           tombstone(id); save(); sheet.close(); render(); toast(`${what[0].toUpperCase()}${what.slice(1)} deleted`);
@@ -2095,15 +2502,17 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits].forEach(x => { deleted[x.id] = now; });
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
           state.accounts.forEach(a => { if (!defaultAccounts.has(a.id)) deleted[a.id] = now; });
-          state = defaultState();
+          const { settings } = state;
+          state = { ...defaultState(), settings };   // percentages and the proxy address stay
+          ui.splitDraft = null;
           state.deleted = deleted;
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
           [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
@@ -2127,6 +2536,27 @@
     save(); render(); toast(`Added “${name}”`);
   });
 
+  document.addEventListener('submit', e => {
+    if (!['billDefaultsForm', 'proxyForm'].includes(e.target.id)) return;
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (e.target.id === 'billDefaultsForm') {
+      const service = readPct(fd.get('service')), sst = readPct(fd.get('sst'));
+      if (!isPercent(service) || !isPercent(sst)) { toast('Enter percentages between 0 and 100'); return; }
+      Object.assign(state.settings, { service, sst, sstOnService: fd.has('sstOnService'), updatedAt: Date.now() });
+      save(); render(); toast('Defaults saved');
+      return;
+    }
+    const typed = String(fd.get('proxy') || '').trim(), proxy = httpsUrl(typed);
+    if (typed && !proxy) { toast('Enter an address starting with https://'); return; }
+    Object.assign(state.settings, { proxy, updatedAt: Date.now() });
+    price.noPrice.clear(); price.error = '';
+    save(); render();
+    if (!proxy) { toast('Address removed'); return; }
+    toast('Checking the address…');
+    refreshPrice(true).then(() => toast(price.error || 'Gold price updated'));
+  });
+
   window.addEventListener('hashchange', () => {
     const v = location.hash.slice(1);
     if (VIEWS.includes(v) && v !== ui.view) { ui.view = v; render(); }
@@ -2146,6 +2576,10 @@
 
   render();
   initGoogle();
+  refreshPrice();
+  // A new day: get the new price, when the app comes back or while it stays open.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshPrice(); });
+  setInterval(() => { if (document.visibilityState === 'visible') refreshPrice(); }, 30 * 60_000);
 })();
 </script>
 </body>
