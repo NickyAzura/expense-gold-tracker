@@ -36,11 +36,11 @@ t('a deleted photo, or a photo of a deleted expense, stays deleted', () => {
     for (const m of [merge(a, b), merge(b, a)]) { assert.deepStrictEqual(m.receipts, []); assert.ok(m.deleted['rcpt-1']); }
   }
 });
-t('receipts are grouped by year and category, tax relief only', () => {
+t('every tax relief entry is listed by year and category, with or without photos', () => {
   const g = receiptGroups([exp(), exp({ id: 'f', date: '2027-01-02', category: 'food' }), exp({ id: 'n', taxRelief: false }), exp({ id: 'none' })],
     [photo({ id: 'rcpt-b', createdAt: 12 }), photo(), photo({ id: 'rcpt-f', expenseId: 'f' }), photo({ id: 'rcpt-n', expenseId: 'n' })]);
   assert.deepStrictEqual(g.map(y => [y.year, y.groups.map(c => [c.category, c.items.map(i => i.photos.map(p => p.id))])]),
-    [[2027, [['food', [['rcpt-f']]]]], [2026, [['health', [['rcpt-1', 'rcpt-b']]]]]]);
+    [[2027, [['food', [['rcpt-f']]]]], [2026, [['health', [['rcpt-1', 'rcpt-b'], []]]]]]);
 });
 t('file names are readable, safe and unique', () => {
   const name = (note, i = 0, n = 1) => photoFileName(exp({ note }), 'Health', photo(), i, n);

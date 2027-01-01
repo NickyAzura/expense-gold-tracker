@@ -1,4 +1,4 @@
-// Tests for the yearly tax relief lists in index.html.
+// Tests for the tax relief categories and their yearly caps in index.html.
 // Run with:  node tests/tax-reliefs.test.js
 'use strict';
 const assert = require('assert');
@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const begin = html.indexOf('  /* ================= Constants');
 const end = html.indexOf('  function load()');
 if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
-const { normalize, merge, reliefUsage, reliefsIn, copyReliefs } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, reliefUsage, reliefsIn, copyReliefs };`)();
+const { normalize, merge, RELIEFS, RELIEF_GROUPS, reliefIn, childrenIn, taggedTotal, capUsage, copyReliefs } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, RELIEFS, RELIEF_GROUPS, reliefIn, childrenIn, taggedTotal, capUsage, copyReliefs };`)();
 
 let failed = 0;
 function t(name, fn) {
@@ -18,55 +18,55 @@ function t(name, fn) {
 const T = 1_800_000_000_000;   // a real time, in milliseconds
 const exp = extra => ({ id: 'e', date: '2026-05-10', amount: 100, category: 'other', note: '', taxRelief: true, reliefType: 'lifestyle', updatedAt: T + 10, ...extra });
 const relief = extra => ({ year: 2026, key: 'lifestyle', name: 'Lifestyle', group: 'lifestyle', cap: 2500, status: 'confirmed', note: '', createdAt: 7, updatedAt: T + 5, ...extra });
-const get = (s, year, key) => s.reliefs.find(x => x.year === year && x.key === key);
+const child = extra => relief({ key: 'child-a', name: 'Aiman', cap: null, ...extra });
 const both = (a, b) => [merge(a, b), merge(b, a)];
+const cap = (s, key, year) => { const x = reliefIn(s.reliefs, key, year); return [x.cap, x.status, x.note]; };
 
-t('the 2026 list is filled in as asked', () => {
-  const list = reliefsIn(normalize({}).reliefs, 2026);
-  assert.deepStrictEqual(list.map(x => [x.name, x.group, x.cap, x.status]), [
-    ['Individual', 'individual', 9000, 'confirmed'], ['Self education', 'education', 7000, 'confirmed'], ['Self-upskilling', 'education', 2000, 'confirmed'],
-    ['Medical (serious diseases)', 'medical', 10000, 'confirmed'], ['Medical check-up', 'medical', 1000, 'confirmed'], ["Parents' medical", 'medical', 8000, 'confirmed'],
-    ['Lifestyle', 'lifestyle', 2500, 'confirmed'], ['Sports', 'sports', 1000, 'confirmed'], ['Sports shoes', 'sports', null, 'proposed'], ['Life insurance, takaful & KWSP', 'insurance', 7000, 'confirmed']]);
-  assert.deepStrictEqual(reliefsIn(normalize({}).reliefs, 2027).map(x => [x.key, x.status]), [['individual', 'proposed'], ['lifestyle', 'proposed'], ['sports', 'proposed']]);
+t('the categories, groups and starting caps are as asked', () => {
+  assert.deepStrictEqual(RELIEFS.map(c => [RELIEF_GROUPS[c.group], c.name, c.cap, reliefIn([], c.key, 2026).status === 'confirmed']), [
+    ['Individual', 'Individual relief', 9000, true],
+    ['Family', 'Spouse relief', null, false], ['Family', 'Child relief', null, false], ['Family', 'Disabled spouse relief', 6000, true], ['Family', 'Disabled unmarried child relief', 8000, true],
+    ['Education', 'Self education', 7000, true], ['Education', 'Self-upskilling course', 2000, true],
+    ['Medical', 'Medical (serious diseases)', 10000, true], ['Medical', 'Medical check-up', 1000, true], ['Medical', "Parents' medical", 8000, true], ['Medical', "Parents' care", null, false],
+    ['Lifestyle', 'Lifestyle', 2500, true], ['Sports', 'Sports', 1000, true], ['Sports', 'Sports shoes', null, false], ['Insurance & KWSP', 'Life insurance, takaful and KWSP', 7000, true]]);
+  assert.ok(RELIEFS.every(c => reliefIn([], c.key, 2027).status === 'proposed'));
+  assert.deepStrictEqual(normalize({}).reliefs, []);
 });
-t('usage counts only its own year and relief', () => {
-  const use = (cap, ...list) => { const u = reliefUsage(list, { year: 2026, key: 'lifestyle', cap }); return [u.total, u.left, u.over, u.percent]; };
-  assert.deepStrictEqual(use(2500, exp(), exp({ date: '2027-01-01' }), exp({ reliefType: 'sports' }), exp({ reliefType: '' }), exp({ taxRelief: false })), [100, 2400, 0, 4]);
-  assert.deepStrictEqual(use(2500, exp({ amount: 2800.1 })), [2800.1, 0, 300.1, 100]);
-  assert.deepStrictEqual(use(2500, exp({ amount: 2500 })), [2500, 0, 0, 100]);
-  assert.deepStrictEqual(use(0, exp({ amount: 5 })), [5, 0, 5, 100]);
-  assert.deepStrictEqual(use(null, exp({ amount: 5 })), [5, null, 0, 0]);
+t('tagged totals count only their own year and category, and children count as Child relief', () => {
+  const list = [exp(), exp({ date: '2027-01-01' }), exp({ reliefType: 'child', amount: 1 }), exp({ reliefType: 'child-a', amount: 2 }), exp({ reliefType: 'child-b', amount: 4 }), exp({ reliefType: 'disabled-child', amount: 8 }), exp({ taxRelief: false })];
+  assert.deepStrictEqual(['lifestyle', 'child', 'child-a', 'disabled-child'].map(k => taggedTotal(list, 2026, k)), [100, 7, 2, 8]);
 });
-t('caps from version 2.4 move into the list, and newer changes win', () => {
+t('left, over and percent of a cap', () => {
+  const use = (total, c) => { const u = capUsage(total, c); return [u.left, u.over, u.percent]; };
+  assert.deepStrictEqual([use(100, 2500), use(2800.1, 2500), use(2500, 2500), use(5, 0), use(5, null)], [[2400, 0, 4], [0, 300.1, 100], [0, 0, 100], [0, 5, 100], [null, 0, 0]]);
+});
+t('names and groups stay fixed, while caps, status and notes change per year', () => {
+  const s = normalize({ reliefs: [relief({ name: 'Renamed', group: 'sports', cap: 3000, status: 'proposed', note: 'Books' })] });
+  const x = reliefIn(s.reliefs, 'lifestyle', 2026);
+  assert.deepStrictEqual([x.name, x.group, x.cap, x.status, x.note], ['Lifestyle', 'lifestyle', 3000, 'proposed', 'Books']);
+  assert.deepStrictEqual(cap(s, 'lifestyle', 2027), [2500, 'proposed', '']);
+});
+t('data from versions 2.4 and 2.5 carries over', () => {
   const caps = { individual: { limit: 9000, note: '' }, lifestyle: { limit: 3000, note: 'Books' }, sports: { limit: 1000, note: '' } };
-  const old = normalize({ taxYears: [{ year: 2027, status: 'confirmed', marital: 'married', caps, updatedAt: T + 9 }, { year: 2025, status: 'proposed', marital: '', caps, updatedAt: T + 9 }] });
-  assert.deepStrictEqual([get(old, 2027, 'lifestyle').cap, get(old, 2027, 'lifestyle').note, get(old, 2027, 'sports').status, get(old, 2025, 'lifestyle').cap, reliefsIn(old.reliefs, 2026).length], [3000, 'Books', 'confirmed', 3000, 10]);
-  assert.deepStrictEqual(old.marital.map(x => [x.year, x.marital]), [[2027, 'married']]);
-  assert.strictEqual('taxYears' in old, false);
-  for (const m of both(old, normalize({ reliefs: [relief({ year: 2027, cap: 4000, updatedAt: T + 12 })], deleted: { 'relief-2027-sports': T + 12 } }))) {
-    assert.strictEqual(get(m, 2027, 'lifestyle').cap, 4000);
-    assert.strictEqual(get(m, 2027, 'sports'), undefined);
-  }
+  const old = normalize({ taxYears: [{ year: 2027, status: 'confirmed', marital: 'married', caps, updatedAt: T }], reliefs: [relief({ key: 'sports', updatedAt: 0, cap: 5 }), relief({ key: 'x1', name: 'Childcare' })], expenses: [exp({ reliefType: 'x1' })] });
+  assert.deepStrictEqual([cap(old, 'lifestyle', 2027), cap(old, 'sports', 2026)], [[3000, 'confirmed', 'Books'], [1000, 'confirmed', '']]);
+  assert.deepStrictEqual([old.marital[0].marital, old.reliefs.find(x => x.key === 'x1').name, old.expenses[0].reliefType], ['married', 'Childcare', 'x1']);
 });
-t('built-in reliefs never undo an edit or a deletion', () => {
-  const mine = normalize({ reliefs: [relief({ cap: null })], deleted: { 'relief-2026-sports': T + 5 } });
-  for (const m of [mine, normalize(JSON.parse(JSON.stringify(mine))), ...both(mine, normalize({}))]) assert.deepStrictEqual([get(m, 2026, 'lifestyle').cap, get(m, 2026, 'sports')], [null, undefined]);
-  const again = normalize({ reliefs: [relief({ key: 'sports', name: 'Sports', updatedAt: T + 6 })] });
-  for (const m of both(mine, again)) assert.strictEqual(get(m, 2026, 'sports').name, 'Sports');
+t('caps and children sync, newest first, and a removed child stays removed', () => {
+  const a = normalize({ reliefs: [relief({ cap: 2600 }), child()] }), b = normalize({ reliefs: [relief({ cap: null, updatedAt: T + 9 })], deleted: { 'relief-2026-child-a': T + 9 } });
+  for (const m of both(a, b)) assert.deepStrictEqual([cap(m, 'lifestyle', 2026)[0], childrenIn(m.reliefs, 2026)], [null, []]);
+  for (const m of both(a, normalize({}))) assert.deepStrictEqual([cap(m, 'lifestyle', 2026)[0], childrenIn(m.reliefs, 2026).map(x => x.name)], [2600, ['Aiman']]);
 });
-t('copying adds only what is missing and keeps the tags working', () => {
-  const s = normalize({ reliefs: [relief({ key: 'x1', name: 'Childcare' }), relief({ year: 2027, key: 'x2', name: ' childcare' })] });
+t('copying a year keeps what the other year already has', () => {
+  const s = normalize({ reliefs: [relief({ cap: 2600, note: 'Books' }), child(), relief({ year: 2027, key: 'sports', cap: 1500 }), child({ year: 2027, key: 'child-z', name: ' aiman' }), child({ key: 'child-b', name: 'Mei' }), relief({ key: 'x1', name: 'Old one' })] });
   const copies = copyReliefs(s.reliefs, 2026, 2027, 'proposed');
-  assert.deepStrictEqual(copies.map(x => x.key), ['self-education', 'upskilling', 'medical', 'check-up', 'parents-medical', 'sports-shoes', 'insurance']);
-  assert.ok(copies.every(x => x.id === `relief-2027-${x.key}` && x.year === 2027 && x.status === 'proposed'));
-  assert.strictEqual(copyReliefs([...s.reliefs, ...copies], 2026, 2027, 'proposed').length, 0);
-  assert.strictEqual(copyReliefs(s.reliefs, 2026, 2030, 'confirmed').length, 11);
+  assert.strictEqual(copies.length, 15);   // 14 categories and one child
+  const m = normalize({ reliefs: [...s.reliefs, ...copies.map(x => ({ ...x, updatedAt: T }))] });
+  assert.deepStrictEqual([cap(m, 'lifestyle', 2027), cap(m, 'sports', 2027)[0], childrenIn(m.reliefs, 2027).map(x => x.name).sort()], [[2600, 'proposed', 'Books'], 1500, ['Mei', 'aiman']]);
+  assert.strictEqual(copyReliefs(m.reliefs, 2026, 2027, 'proposed').length, 0);
 });
-t('broken reliefs are ignored', () => {
-  const s = normalize({ reliefs: [relief({ cap: -1 }), relief({ cap: '5' }), relief({ key: 'a b' }), relief({ name: ' ' }), relief({ year: '2026' }), null, relief({ key: 'ok', group: 'constructor', status: 'x' })] });
-  assert.strictEqual(s.reliefs.length, 14);
-  assert.deepStrictEqual([get(s, 2026, 'ok').group, get(s, 2026, 'ok').status], ['individual', 'proposed']);
-});
+t('broken records are ignored', () =>
+  assert.deepStrictEqual(normalize({ reliefs: [relief({ cap: -1 }), relief({ cap: '5' }), relief({ key: 'a b' }), child({ name: ' ' }), relief({ year: '2026' }), null] }).reliefs, []));
 t('tags on entries and bills survive a copy from an older version, but not a newer change', () => {
   const bill = extra => ({ id: 'bill-1', name: 'Insurance', amount: 200, category: 'other', day: 5, reliefType: 'insurance', updatedAt: T + 10, ...extra });
   const typed = normalize({ expenses: [exp({ reliefType: 'insurance' })], bills: [bill()] });
