@@ -392,6 +392,18 @@
   .acct-edit:active { background: var(--surface-2); }
   .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
 
+  /* ---------- Expenses by month ---------- */
+  .month-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; margin: 10px 0; padding: 10px 16px; text-align: left;
+    border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  .month-head:active { background: var(--surface-2); }
+  .month-head .arrow { flex: none; width: 10px; height: 10px; border: solid var(--gold); border-width: 0 3px 3px 0; transform: rotate(-45deg); transition: transform .15s; }
+  .month-head[aria-expanded="true"] .arrow { transform: rotate(45deg); }
+  .month-head .what { flex: 1; min-width: 0; }
+  .month-head b { display: block; font-size: calc(17px * var(--fs)); }
+  .month-head small { font-size: calc(14px * var(--fs)); color: var(--muted); }
+  .month-head .num { font-weight: 700; }
+  .month-list[hidden] { display: none; }
+
   /* ---------- Tax reliefs ---------- */
   .relief { display: block; width: 100%; min-height: var(--tap); padding: 4px 0; border: 0; background: none; text-align: left; }
   .relief + .relief { border-top: 1px solid var(--border); }
@@ -836,6 +848,21 @@
     });
   }
 
+  // Expenses by month, in the order given. Totals and counts cover the whole list, but only the first
+  // `limit` entries are kept to show.
+  function monthGroups(list, limit = Infinity) {
+    const groups = new Map();
+    list.forEach((x, i) => {
+      const ym = x.date.slice(0, 7), g = groups.get(ym) || { ym, total: 0, count: 0, items: [] };
+      g.total = round(g.total + x.amount, 2); g.count++;
+      if (i < limit) g.items.push(x);
+      groups.set(ym, g);
+    });
+    return [...groups.values()].filter(g => g.items.length);
+  }
+  // Until someone opens or closes a month, only older months are closed.
+  const monthIsOpen = (choices, ym, thisMonth) => (typeof choices[ym] === 'boolean' ? choices[ym] : ym >= thisMonth);
+
   // What's tagged with a relief in its year, and how that compares with its cap.
   function reliefUsage(expenses, relief) {
     const total = round(sum(expenses.filter(x => x.taxRelief && x.reliefType === relief.key && yearOf(x.date) === relief.year), x => x.amount), 2), { cap } = relief;
@@ -1279,6 +1306,7 @@
   }
 
   const GOAL_PERIOD_KEY = 'expense-gold-tracker/goal-period';
+  const MONTHS_OPEN_KEY = 'expense-gold-tracker/months-open';
   let state = load();
   const ui = {
     view: VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
@@ -1291,6 +1319,8 @@
     packYear: null,                 // year chosen for the year-end pack
     lastCategory: null,
     goalPeriod: readJSON(localStorage, GOAL_PERIOD_KEY) === 'month' ? 'month' : 'year',   // which gold goal is shown, kept on this device
+    monthsOpen: { ...readJSON(localStorage, MONTHS_OPEN_KEY) },   // expense months opened or closed by hand, kept on this device
+    found: { key: '', closed: new Set() },   // months closed while searching or filtering, not kept
     goalMonth: null,                // month shown for a monthly goal (0–11); null is this month
   };
 
@@ -1358,15 +1388,32 @@
       <div class="section-title"><span role="status">${found.length} found in all years · ${rm(sum(found, x => x.amount))}</span></div>
       <button type="button" class="btn" style="margin-bottom:14px" data-action="clear-search">Clear search</button>
       ${f.from && f.to && f.from > f.to ? '<div class="card empty">The "From" date is after the "To" date.</div>'
-        : found.length ? expenseGroupsHtml(found.slice(0, MAX_RESULTS)) : '<div class="card empty"><div class="big">🔍</div>Nothing found. Try fewer words or other dates.</div>'}
+        : found.length ? expenseGroupsHtml(found, MAX_RESULTS) : '<div class="card empty"><div class="big">🔍</div>Nothing found. Try fewer words or other dates.</div>'}
       ${found.length > MAX_RESULTS ? `<p class="note">Showing the newest ${MAX_RESULTS}. Add a word or a date to narrow it down.</p>` : ''}`;
   }
 
-  function expenseGroupsHtml(list) {
-    const groups = new Map();
-    list.forEach(x => { const k = x.date.slice(0, 7); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); });
-    return [...groups].map(([ym, items]) => `<div class="group-head"><span>${esc(monthLong(ym))}</span><span class="num">${rm(sum(items, x => x.amount))}</span></div>
-        <div class="card list">${items.map(expenseRow).join('')}</div>`).join('');
+  // While searching or filtering, every month with a match starts open, so no match is hidden.
+  const narrowedKey = () => { const f = ui.search; return f.text.trim() || f.cat || f.from || f.to ? JSON.stringify(f) : ui.catFilter ? `${ui.year} ${ui.catFilter}` : ''; };
+  function expenseGroupsHtml(list, limit) {
+    const key = narrowedKey(), thisMonth = todayISO().slice(0, 7);
+    if (ui.found.key !== key) ui.found = { key, closed: new Set() };
+    return `<div class="btn-row" style="margin-bottom:4px"><button type="button" class="btn" data-action="expand-months">Expand all</button><button type="button" class="btn" data-action="collapse-months">Collapse all</button></div>
+      ${monthGroups(list, limit).map(g => { const open = key ? !ui.found.closed.has(g.ym) : monthIsOpen(ui.monthsOpen, g.ym, thisMonth); return `
+        <button type="button" class="month-head" data-action="toggle-month" data-month="${g.ym}" aria-expanded="${open}" aria-controls="month-${g.ym}"><span class="arrow" aria-hidden="true"></span>
+          <span class="what"><b>${esc(monthLong(g.ym))}</b><small>${g.count} ${g.count === 1 ? 'entry' : 'entries'}</small></span><span class="num">${rm(g.total)}</span></button>
+        <div class="card list month-list" id="month-${g.ym}" ${open ? '' : 'hidden'}>${g.items.map(expenseRow).join('')}</div>`; }).join('')}`;
+  }
+  // Opens or closes months in place, so the page doesn't jump.
+  function setMonthsOpen(heads, open) {
+    for (const head of heads) {
+      const ym = head.dataset.month;
+      head.setAttribute('aria-expanded', open);
+      document.getElementById(`month-${ym}`).hidden = !open;
+      if (!narrowedKey()) ui.monthsOpen[ym] = open;
+      else if (open) ui.found.closed.delete(ym);
+      else ui.found.closed.add(ym);
+    }
+    try { localStorage.setItem(MONTHS_OPEN_KEY, JSON.stringify(ui.monthsOpen)); } catch { /* lasts until the app closes */ }
   }
 
   function progressHtml(label, amounts, percent, level, message) {
@@ -1789,7 +1836,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.5<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.6<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -4017,6 +4064,9 @@
         break;
       }
       case 'filter-cat': ui.catFilter = ui.catFilter === id ? null : id; render(); break;
+      case 'toggle-month': setMonthsOpen([el], el.getAttribute('aria-expanded') !== 'true'); break;
+      case 'expand-months': setMonthsOpen(document.querySelectorAll('#expBody .month-head'), true); break;
+      case 'collapse-months': setMonthsOpen(document.querySelectorAll('#expBody .month-head'), false); break;
       case 'clear-filter': ui.catFilter = null; render(); break;
       case 'edit-expense': { const x = state.expenses.find(v => v.id === id); if (x) openExpenseSheet(x); break; }
       case 'edit-gold': { const t = state.gold.find(v => v.id === id); if (t) openGoldSheet(t); break; }
