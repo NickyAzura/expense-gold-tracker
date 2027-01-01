@@ -363,6 +363,10 @@
   .sum .d { color: var(--muted); font-size: calc(14px * var(--fs)); padding-left: 14px; }
   .sum .left { border-top: 1px solid var(--border); padding-top: 9px; margin-top: 2px; font-weight: 800; font-size: calc(17px * var(--fs)); }
   .sum .hint { grid-column: 1 / -1; font-size: calc(13px * var(--fs)); color: var(--muted); padding-left: 14px; margin-top: -4px; }
+  .assets .label { color: var(--muted); font-size: calc(14px * var(--fs)); }
+  .assets .total { font-weight: 800; font-size: calc(28px * var(--fs)); overflow-wrap: anywhere; }
+  .assets .sum { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 12px; }
+  .assets .sum .hint { padding-left: 0; margin-bottom: 5px; }
   .up { color: #16a34a; }
   :root[data-theme="dark"] .up { color: #4ade80; }
   .down { color: var(--danger); }
@@ -900,6 +904,46 @@
     const uncosted = missing ? 0 : round(sum(during.filter(x => x.cost === null), x => x.qty) * to, 2);   // bought without a cost: counted at its value
     const priceChange = missing ? null : round((end.value || 0) - (start.value || 0) - paid - uncosted, 2);
     return { start, bought, end, paid, uncosted, missing, priceChange, change: round(paid + uncosted + (priceChange || 0), 2) };
+  }
+  const nextYm = ym => (ym.endsWith('-12') ? `${Number(ym.slice(0, 4)) + 1}-01` : `${ym.slice(0, 5)}${String(Number(ym.slice(5)) + 1).padStart(2, '0')}`);
+  // The last value saved by a month's cutoff date. Without one, the first value of the month after is close enough.
+  function valueAt(list, ym, cutoff) {
+    const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date));
+    return sorted.filter(x => x.date <= cutoff).at(-1) || sorted.find(x => x.date.startsWith(`${nextYm(ym)}-`) && x.date > cutoff) || null;
+  }
+  // Everything owned at the end of a month, or today for the current month. Nothing here is saved: it's
+  // worked out from the synced data. live is this device's newest gold price ({ date, p999 }), or null.
+  // Accounts without a balance for the month keep their last one. Anything without a value is listed in missing.
+  function assetsAt(data, ym, today, live = null) {
+    const current = ym === today.slice(0, 7), cutoff = current ? today : `${ym}-31`;
+    const groups = Object.keys(ACCOUNT_TYPES).map(type => {
+      const accounts = data.accounts.filter(a => a.type === type).map(a => ({ name: a.name,
+        balance: data.balances.filter(b => b.account === a.id && b.month <= ym).reduce((best, b) => (!best || b.month > best.month ? b : best), null) }));
+      const known = accounts.filter(a => a.balance);
+      return { type, count: accounts.length, total: known.length ? round(sum(known, a => a.balance.balance), 2) : null, entered: known.filter(a => a.balance.month === ym).length,
+        carried: known.filter(a => a.balance.month !== ym).map(a => ({ name: a.name, month: a.balance.month })), missing: accounts.filter(a => !a.balance).map(a => a.name) };
+    });
+
+    const owned = data.gold.filter(t => t.date <= cutoff), g = sum(owned, t => t.weight * priceFactor(t.purity));   // grams of 999-equivalent gold
+    let goldPrice = valueAt(data.prices, ym, cutoff);
+    if (current && live && !(goldPrice?.date > live.date)) goldPrice = live;
+    groups.push({ type: 'gold', count: owned.length, grams: g, price: goldPrice, total: owned.length && goldPrice ? round(g * goldPrice.p999, 2) : null, missing: owned.length && !goldPrice ? ['gold'] : [] });
+
+    const held = data.crypto.filter(x => x.date <= cutoff), older = held.filter(x => !x.coinId);
+    const parts = [...new Set(held.filter(x => x.coinId).map(x => x.coinId))].map(coin => {
+      const list = held.filter(x => x.coinId === coin), p = valueAt(data.coinPrices.filter(x => x.coin === coin), ym, cutoff);
+      return { name: list[0].coin, date: p?.date, value: coinSummary(list, p?.myr ?? null).value };
+    });
+    if (older.length) {   // purchases without a coin share one value, entered by hand
+      const cv = data.cryptoValue, usable = cv && cv.value !== null;
+      const v = usable && (cv.date ? valueAt([cv], ym, cutoff) : cv);
+      // A value entered later would also cover anything bought since.
+      const covers = v && !(v.date > cutoff && data.crypto.some(x => !x.coinId && x.date > cutoff));
+      parts.push({ name: 'older purchases', byHand: true, date: covers ? v.date : undefined, value: covers ? v.value : null });
+    }
+    const valued = parts.filter(x => x.value !== null);
+    groups.push({ type: 'crypto', count: parts.length, parts: valued, total: valued.length ? round(sum(valued, x => x.value), 2) : null, missing: parts.filter(x => x.value === null).map(x => x.name) });
+    return { current, cutoff, groups, known: groups.some(x => x.total !== null), total: round(sum(groups, x => x.total || 0), 2), missing: groups.flatMap(x => x.missing) };
   }
   const isCoinId = v => typeof v === 'string' && /^[\w.-]{1,100}$/.test(v);
   const coinRecId = coin => `coin-${coin}`;
@@ -1981,7 +2025,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.11<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.12<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2082,6 +2126,8 @@
 
       <button type="button" class="btn" style="margin-bottom:6px" data-action="statement">⬇︎ Download statement (PDF)</button>
 
+      ${assetsHtml(ym)}
+
       ${trendHtml(ym)}
 
       <div class="section-title"><span>${ui.year} by month</span></div>
@@ -2111,6 +2157,46 @@
         </div>`).join('') || emptyHtml('', 'Add a bank, e-wallet or cash account to follow your savings.', 'add-account', 'Add your first account', true)}
 
       ${cryptoHtml()}`;
+  }
+
+  const ASSET_LABELS = { bank: 'Bank balances', ewallet: 'E-wallet', investment: 'Investments', cash: 'Cash in hand', gold: 'Gold', crypto: 'Crypto' };
+  // How a line's value was taken.
+  function assetNote(g, a, ym) {
+    const today = todayISO(), day = d => (d === today ? 'today' : longDate(d)), late = d => (d > a.cutoff ? ' (first one after the month)' : '');
+    if (g.type === 'gold') {
+      if (!g.count) return a.current ? 'No gold yet' : 'No gold held by then';
+      const held = `${grams(g.grams)} as 999, bars and jewelry`;
+      if (!g.price) return `No saved price for this month, so not counted. ${held}`;
+      const from = a.current && g.price.date === today ? "Today's price" : `${a.current ? 'Latest' : 'Last'} saved price, ${day(g.price.date)}${late(g.price.date)}`;
+      return `${from}: ${rm(g.price.p999)}/g. ${held}`;
+    }
+    if (g.type === 'crypto') {
+      if (!g.count) return a.current ? 'No crypto yet' : 'No crypto held by then';
+      const priced = g.parts.filter(x => !x.byHand), hand = g.parts.find(x => x.byHand), dates = [...new Set(priced.map(x => x.date))].sort();
+      return [
+        dates.length === 1 ? `${a.current ? 'Latest' : 'Last'} saved price, ${day(dates[0])}${late(dates[0])}.`
+          : dates.length ? `${a.current ? 'Latest' : 'Last'} saved prices: ${priced.map(x => `${x.name} ${day(x.date)}${late(x.date)}`).join(', ')}.` : '',
+        hand ? `Older purchases: value entered by hand${hand.date ? `, ${day(hand.date)}${late(hand.date)}` : ''}.` : '',
+        g.missing.length ? `No saved price for ${g.missing.join(', ')}, so not counted.` : '',
+      ].filter(Boolean).join(' ');
+    }
+    if (!g.count) return 'No accounts added';
+    return [
+      g.entered ? (a.current ? `Balance entered for ${monthShort(ym)}.` : 'Month-end balance.') : '',
+      g.carried.length ? `Last balance entered: ${g.carried.map(x => `${x.name} ${monthShort(x.month)}`).join(', ')}.` : '',
+      g.missing.length ? `No balance yet for ${g.missing.join(', ')}.` : '',
+    ].filter(Boolean).join(' ');
+  }
+  function assetsHtml(ym) {
+    const today = todayISO(), title = `<div class="section-title"><span>Total assets · ${esc(monthShort(ym))}</span></div>`;
+    if (ym > today.slice(0, 7)) return `${title}<div class="card"><p class="note">${esc(monthLong(ym))} hasn't started yet.</p></div>`;
+    const a = assetsAt(state, ym, today, price.latest && { date: price.latest.day, p999: per999(price.latest) });
+    return `${title}<div class="card assets">
+      <div class="label">${a.current ? 'Total assets now' : `Total assets at the end of ${esc(monthLong(ym))}`}</div>
+      <div class="total num">${a.known ? rm(a.total) : '–'}</div>
+      ${a.missing.length ? `<p class="note">Doesn't include ${esc(a.missing.join(', '))} (no value yet).</p>` : ''}
+      <div class="sum">${a.groups.map(g => `<span class="h">${ASSET_LABELS[g.type]}</span><span class="h num">${g.total === null ? '–' : rm(g.total)}</span>
+        <span class="hint">${esc(assetNote(g, a, ym))}</span>`).join('')}</div></div>`;
   }
 
   function trendHtml(ym) {
