@@ -376,6 +376,17 @@
   .acct-edit:active { background: var(--surface-2); }
   .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
 
+  /* ---------- App updates ---------- */
+  .topbar { flex-wrap: wrap; }
+  .update-banner {
+    flex: 1 0 100%; min-height: 60px; padding: 12px 16px; border: 0; border-radius: 14px;
+    background: var(--gold); color: var(--gold-ink); font-size: 18px; font-weight: 700; line-height: 1.3;
+  }
+  .update-banner[hidden] { display: none; }
+  .btn.large { min-height: 60px; font-size: 18px; }
+  .note.large { font-size: 17px; }
+  .toast.large { width: max-content; font-size: 20px; padding: 18px 22px; text-align: center; border: 2px solid var(--gold); }
+
   /* ---------- Today's gold price ---------- */
   .price-card { padding: 12px 14px; }
   .price-card .top { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--muted); }
@@ -408,6 +419,7 @@
 <body>
 
 <header class="topbar">
+  <button type="button" class="update-banner" id="updateBanner" data-action="update-app" hidden>New version available — tap to update</button>
   <h1 id="title">Expenses</h1>
   <div class="year-switch" id="yearSwitch" role="group" aria-label="Year">
     <button type="button" data-action="year-prev" aria-label="Previous year">‹</button>
@@ -462,7 +474,7 @@
 <input type="file" id="receiptFile" accept="image/*" hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script>
+<script id="app">
 (() => {
   'use strict';
 
@@ -986,6 +998,12 @@
   function renderData() {
     const used = new Set(state.expenses.map(x => x.category));
     $('#view-data').innerHTML = `
+      <div class="section-title"><span>App update</span></div>
+      <div class="card btn-stack">
+        <p class="note large">Get the newest version of this app. Your entries stay safe.</p>
+        <button type="button" class="btn primary large" data-action="update-app">Check for updates</button>
+      </div>
+
       <div class="section-title"><span>Expense categories</span></div>
       <div class="card" style="padding:8px 14px 14px">
         ${state.categories.map(c => `
@@ -1033,7 +1051,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.5<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.6<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2465,6 +2483,7 @@
       case 'add-income': openIncomeSheet(); break;
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
+      case 'update-app': updateApp(); break;
       case 'refresh-price': refreshPrice(true); break;
       case 'add-split': openSplitSheet(); break;
       case 'view-split': { const x = state.splits.find(v => v.id === id); if (x) openSplitView(x); break; }
@@ -2600,20 +2619,76 @@
   window.addEventListener('storage', e => { if (e.key === STORAGE_KEY) { state = load(); render(); } });
 
   let toastTimer;
-  function toast(msg) {
+  // A large message stays up until the next one replaces it, or for 5 seconds.
+  function toast(msg, large = false) {
     const el = $('#toast');
     el.textContent = msg;
+    el.classList.toggle('large', large);
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    toastTimer = setTimeout(() => el.classList.remove('show'), large ? 5000 : 2200);
   }
+
+  /* ================= App updates ================= */
+  // The app compares its own code with the published index.html, so there is no version number to
+  // keep in step. Anything that isn't this app (such as a Wi-Fi sign-in page) is ignored.
+  const DRAFT_KEY = 'expense-gold-tracker/split-draft';   // sessionStorage: kept only across an update
+  const appCode = doc => {
+    const script = doc.querySelector('script#app'), style = doc.querySelector('style');
+    return script && style ? style.textContent + script.textContent : null;
+  };
+  const runningCode = appCode(document);
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  const update = { busy: false, checkedAt: 0 };
+
+  async function checkForUpdate() {
+    if (update.busy || !location.protocol.startsWith('http') || Date.now() - update.checkedAt < 5 * 60_000) return;
+    update.checkedAt = Date.now();
+    try {
+      const res = await fetch(`index.html?check=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) return;
+      const latest = appCode(new DOMParser().parseFromString(await res.text(), 'text/html'));
+      if (latest) $('#updateBanner').hidden = latest === runningCode;
+    } catch { update.checkedAt = 0; }   // offline: try again next time
+  }
+
+  async function updateApp() {
+    if (update.busy) return;
+    update.busy = true;
+    toast('Reloading to get the latest version…', true);
+    try {
+      // Replace the browser's saved copies, so opening the app later gets the new version too.
+      const pages = [...new Set([location.pathname, new URL('index.html', location.href).pathname])];
+      const [responses] = await Promise.all([
+        Promise.all(pages.map(url => fetch(url, { cache: 'reload', signal: AbortSignal.timeout(15_000) }))),
+        pause(1500),   // long enough to read the message
+      ]);
+      if (responses.some(res => !res.ok)) throw new Error('The app could not be downloaded');
+    } catch (err) {
+      console.error('Update failed', err);
+      update.busy = false;
+      toast("Couldn't update. Check your internet and try again.", true);
+      return;
+    }
+    // Let a sync finish first. Entries are already saved on this device, so don't wait forever.
+    if (signedIn() && hasToken() && (sync.timer || sync.running)) await Promise.race([syncNow(), pause(8000)]);
+    try { if (ui.splitDraft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(ui.splitDraft)); } catch { /* storage blocked */ }
+    location.replace(`${location.pathname}?updated=${Date.now()}${location.hash}`);
+  }
+
+  // Coming back from an update: bring back an unfinished bill split and tidy the address.
+  ui.splitDraft = readJSON(sessionStorage, DRAFT_KEY);
+  try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+  if (new URLSearchParams(location.search).has('updated')) history.replaceState(null, '', location.pathname + location.hash);
 
   render();
   initGoogle();
   refreshPrice();
-  // A new day: get the new price, when the app comes back or while it stays open.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshPrice(); });
-  setInterval(() => { if (document.visibilityState === 'visible') refreshPrice(); }, 30 * 60_000);
+  checkForUpdate();
+  // Look for a new day's price and a new version when the app comes back, or while it stays open.
+  const whenVisible = () => { if (document.visibilityState === 'visible') { refreshPrice(); checkForUpdate(); } };
+  document.addEventListener('visibilitychange', whenVisible);
+  setInterval(whenVisible, 30 * 60_000);
 })();
 </script>
 </body>
