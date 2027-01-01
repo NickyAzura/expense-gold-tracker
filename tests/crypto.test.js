@@ -26,7 +26,7 @@ const both = (a, b) => [merge(a, b), merge(b, a)];
 function worker(answers) {
   const calls = [], store = new Map();
   const caches = { default: { match: async k => store.get(k.url || k)?.clone(), put: async (k, v) => { store.set(k.url || k, v); } } };
-  const fetch = async (url, o) => { calls.push({ url, key: o.headers['x-cg-demo-api-key'] }); const [status, body] = answers(url); return new Response(JSON.stringify(body), { status }); };
+  const fetch = async (url, o) => { calls.push({ url, key: o.headers['x-cg-demo-api-key'], ...(url.includes('coingecko') && !o.headers['User-Agent'] ? { noAgent: true } : {}) }); const [status, body] = answers(url); return new Response(JSON.stringify(body), { status }); };
   const code = new Function('fetch', 'globalThis', `${read('proxy/worker.js').replace('export default', 'return')}`)(fetch, { caches });
   const ask = async (query, { origin = 'https://nickyazura.github.io', env = { COINGECKO_KEY: 'SECRET' } } = {}) => {
     const res = await code.fetch(new Request(`https://proxy.test/${query}`, { headers: origin ? { Origin: origin } : {} }), env, { waitUntil() {} });
@@ -37,10 +37,29 @@ function worker(answers) {
 
 (async () => {
   await t('quantity, average cost, value, gain and percent', () => {
-    assert.deepStrictEqual(coinSummary([{ qty: 0.1, cost: 10 }, { qty: 0.2, cost: 50 }], 300), { qty: 0.3, cost: 60, average: 200, value: 90, gain: 30, percent: 50 });
-    assert.deepStrictEqual(coinSummary([{ qty: 2, cost: 60 }], null), { qty: 2, cost: 60, average: 30, value: null, gain: null, percent: null });
+    const exact = { pricedQty: 0.3, estimate: false };
+    assert.deepStrictEqual(coinSummary([{ qty: 0.1, cost: 10 }, { qty: 0.2, cost: 50 }], 300), { qty: 0.3, cost: 60, average: 200, value: 90, gain: 30, percent: 50, ...exact });
+    const noPrice = coinSummary([{ qty: 2, cost: 60 }], null);
+    assert.deepStrictEqual([noPrice.average, noPrice.value, noPrice.gain, noPrice.percent], [30, null, null, null]);
     assert.strictEqual(coinSummary([{ qty: 2, cost: 60 }], 15).percent, -50);
     assert.strictEqual(coinSummary([], 15).average, null);
+  });
+  await t('without a cost there is a value but no gain; a part without a cost is left out of the gain', () => {
+    const none = coinSummary([{ qty: 4, cost: null }], 10);
+    assert.deepStrictEqual([none.qty, none.value, none.cost, none.average, none.gain, none.percent], [4, 40, null, null, null, null]);
+    const some = coinSummary([{ qty: 4, cost: null }, { qty: 1, cost: 8, estimate: true }], 10);
+    assert.deepStrictEqual([some.qty, some.pricedQty, some.value, some.cost, some.average, some.gain, some.percent, some.estimate], [5, 1, 50, 8, 8, 2, 25, true]);
+  });
+  await t('the cost can be missing only with a coin and quantity, and Estimate needs a cost', () => {
+    const s = normalize({ crypto: [buy({ cost: null, estimate: true }), buy({ id: 'a', estimate: true }), buy({ id: 'b', cost: null, qty: null }), buy({ id: 'c', cost: 0 }), { id: 'd', date: '2026-01-01', coin: 'BTC' }] });
+    assert.deepStrictEqual(s.crypto.map(x => [x.id, x.cost, x.estimate]), [['p1', null, false], ['a', 100, true]]);
+  });
+  await t('adding, skipping and marking a price syncs, and an older version cannot undo it', () => {
+    const none = normalize({ crypto: [buy({ cost: null })] }), priced = normalize({ crypto: [buy({ estimate: true, updatedAt: T + 1 })] }), skipped = normalize({ crypto: [buy({ cost: null, updatedAt: T + 2 })] });
+    for (const m of both(none, priced)) assert.deepStrictEqual([m.crypto[0].cost, m.crypto[0].estimate], [100, true]);
+    for (const m of both(priced, skipped)) assert.deepStrictEqual([m.crypto[0].cost, m.crypto[0].estimate], [null, false]);
+    for (const m of both(none, normalize({}))) assert.strictEqual(m.crypto.length, 1);   // older versions leave it out
+    for (const m of both(priced, normalize({ crypto: [buy({ updatedAt: T + 1 })] }))) assert.strictEqual(m.crypto[0].estimate, true);
   });
   await t('older purchases load without a coin or quantity', () => {
     const s = normalize({ crypto: [{ id: 'o', date: '2026-01-01', cost: 50, coin: 'BTC', updatedAt: T }, buy({ id: 'q', qty: -1 }), buy({ id: 'r', coinId: '../x' })] });

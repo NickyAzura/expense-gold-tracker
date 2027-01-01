@@ -102,7 +102,7 @@ export default {
     if (query !== null || coins !== null) {
       // These use the API key's monthly allowance, so only the app's own pages may ask.
       if (!cors['Access-Control-Allow-Origin']) return reply({ error: 'Not allowed' }, 403);
-      const options = { origin: url.origin, ctx, auth: env?.COINGECKO_KEY ? { 'x-cg-demo-api-key': env.COINGECKO_KEY } : {} };
+      const options = { origin: url.origin, ctx, auth: { 'User-Agent': 'gold-price-proxy', ...(env?.COINGECKO_KEY ? { 'x-cg-demo-api-key': env.COINGECKO_KEY } : {}) } };   // CoinGecko refuses requests without a User-Agent
       try {
         if (query !== null) {
           const text = query.trim().toLowerCase();
@@ -111,6 +111,7 @@ export default {
         const ids = [...new Set(coins.split(','))];
         return ids.length <= MAX_COINS && ids.every(isCoin) ? reply(await coinPrices(ids, options), 200) : reply({ error: 'Unknown coins' }, 400);
       } catch (err) {
+        console.warn('Coins not fetched:', err.message);
         return reply({ error: err.status === 429 ? 'Too many requests. Try again in a minute.' : 'Coin source unavailable' }, err.status === 429 ? 429 : 502);
       }
     }
