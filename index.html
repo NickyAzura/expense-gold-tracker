@@ -867,10 +867,16 @@
     return { left, percent, level: left < 0 ? 'red' : percent >= 80 ? 'amber' : '' };
   }
 
-  // Gold held in a bank account, one record per account. buy is what you pay per gram and sell is what
+  // Gold held in a bank account. goldAccountHistory has one record per account and month, with the last price
+  // entered for that month. goldAccounts is the newest of them, which older versions of the app read. buy is what you pay per gram and sell is what
   // you get, both as shown by the bank. at is the local date and time of those prices.
   const GOLD_ACCOUNTS = { 'miga-i': 'Maybank MIGA-i' };
   const goldAccountId = account => `goldacc-${account}`;
+  const goldMonthId = (account, month) => `${goldAccountId(account)}-${month}`;
+  const latestGoldAccounts = history => Object.keys(GOLD_ACCOUNTS).flatMap(account => {
+    const x = history.filter(y => y.account === account).reduce((best, y) => (!best || y.at > best.at ? y : best), null);
+    return x ? [{ ...x, id: goldAccountId(account) }] : [];
+  });
   const isDateTime = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/.test(v);
   // live is the app's own 999 price per gram, or null.
   function goldAccountSummary(x, live = null) {
@@ -941,10 +947,10 @@
     if (current && live && !(goldPrice?.date > live.date)) goldPrice = live;
     groups.push({ type: 'gold', count: owned.length, grams: g, price: goldPrice, total: owned.length && goldPrice ? round(g * goldPrice.p999, 2) : null, missing: owned.length && !goldPrice ? ['gold'] : [] });
 
-    // Gold held with a bank has its own line, at the bank's price. Only its latest price is kept.
-    for (const x of data.goldAccounts) {
-      const p = valueAt([{ date: x.at.slice(0, 10) }], ym, cutoff);
-      groups.push({ type: 'goldAccount', name: GOLD_ACCOUNTS[x.account], count: 1, grams: x.grams, sell: x.sell, date: p?.date, total: p ? goldAccountSummary(x).value : null, missing: p ? [] : [GOLD_ACCOUNTS[x.account]] });
+    // Gold held with a bank has its own line, at the bank's last price entered by then.
+    for (const { account } of data.goldAccounts) {
+      const x = valueAt(data.goldAccountHistory.filter(y => y.account === account).map(y => ({ ...y, date: y.at.slice(0, 10) })), ym, cutoff);
+      groups.push({ type: 'goldAccount', name: GOLD_ACCOUNTS[account], count: 1, grams: x?.grams, sell: x?.sell, date: x?.date, total: x ? goldAccountSummary(x).value : null, missing: x ? [] : [GOLD_ACCOUNTS[account]] });
     }
 
     const held = data.crypto.filter(x => x.date <= cutoff), older = held.filter(x => !x.coinId);
@@ -1151,7 +1157,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], goldAccounts: [], reliefs: [], marital: [], receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], goldAccounts: [], goldAccountHistory: [], reliefs: [], marital: [], receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -1353,14 +1359,16 @@
     }
     const goldGoals = [...goals.values()];
 
-    const goldAccountMap = new Map();
-    for (const x of Array.isArray(raw.goldAccounts) ? raw.goldAccounts : []) {
+    // Data from before the history has only the newest record, which becomes its month's. Deleting the
+    // account removes every month.
+    const goldMonths = new Map();
+    for (const x of [raw.goldAccountHistory, raw.goldAccounts].flatMap(list => (Array.isArray(list) ? list : []))) {
       if (!x || !Object.hasOwn(GOLD_ACCOUNTS, x.account) || !isDateTime(x.at) || ![x.grams, x.buy, x.sell, x.paid].every(n => Number.isFinite(n) && n >= 0) || !x.buy || !x.sell) continue;
-      const id = goldAccountId(x.account), updatedAt = Number(x.updatedAt) || 0;
-      if (deleted[id] >= updatedAt || goldAccountMap.get(id)?.updatedAt >= updatedAt) continue;
-      goldAccountMap.set(id, { id, account: x.account, grams: round(x.grams, 4), buy: round(x.buy, 4), sell: round(x.sell, 4), paid: round(x.paid, 2), at: x.at, updatedAt });
+      const id = goldMonthId(x.account, x.at.slice(0, 7)), updatedAt = Number(x.updatedAt) || 0;
+      if (deleted[id] >= updatedAt || deleted[goldAccountId(x.account)] >= updatedAt || goldMonths.get(id)?.updatedAt >= updatedAt) continue;
+      goldMonths.set(id, { id, account: x.account, grams: round(x.grams, 4), buy: round(x.buy, 4), sell: round(x.sell, 4), paid: round(x.paid, 2), at: x.at, updatedAt });
     }
-    const goldAccounts = [...goldAccountMap.values()];
+    const goldAccountHistory = [...goldMonths.values()].sort((a, b) => a.at.localeCompare(b.at)), goldAccounts = latestGoldAccounts(goldAccountHistory);
 
     const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
       if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
@@ -1385,7 +1393,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, goldAccounts, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, goldAccounts, goldAccountHistory, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1432,7 +1440,7 @@
       billSkips: pick(a.billSkips, b.billSkips),
       lastBackup: Math.max(a.lastBackup, b.lastBackup),
       goldGoals: pick(a.goldGoals, b.goldGoals),
-      goldAccounts: pick(a.goldAccounts, b.goldAccounts),
+      goldAccountHistory: pick(a.goldAccountHistory, b.goldAccountHistory),   // goldAccounts is worked out from it
       reliefs: pick(a.reliefs, b.reliefs),
       marital: pick(a.marital, b.marital),
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
@@ -2054,7 +2062,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.14<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.15<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2200,7 +2208,7 @@
       return `${from}: ${rm(g.price.p999)}/g. ${held}`;
     }
     if (g.type === 'goldAccount') {
-      return g.date ? `Maybank sell price you entered, ${day(g.date)}${late(g.date)}: ${rm(g.sell)}/g. ${accountGrams(g.grams)}` : 'No Maybank price saved for this month, so not counted.';
+      return g.date ? `Maybank sell price you entered, ${day(g.date)}${late(g.date)}: ${rm(g.sell)}/g. ${accountGrams(g.grams)}` : 'No Maybank price saved by this month, so not counted.';
     }
     if (g.type === 'crypto') {
       if (!g.count) return a.current ? 'No crypto yet' : 'No crypto held by then';
@@ -2689,6 +2697,10 @@
 
   // ---- Maybank MIGA-i: a gold account with the bank's own prices, typed in by hand
   const migaRecord = () => state.goldAccounts.find(x => x.account === 'miga-i') || null;
+  function setGoldHistory(list) {
+    state.goldAccountHistory = list.sort((a, b) => a.at.localeCompare(b.at));
+    state.goldAccounts = latestGoldAccounts(list);
+  }
   const nowLocal = () => { const d = new Date(); return `${todayISO()}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const accountGrams = n => `${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} g`;
   const whenText = d => d.toLocaleString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -2712,36 +2724,46 @@
         ${line('Maybank buy price', `${rm(x.buy)}/g`)}
         ${line('Buy–sell spread', `${rm(s.spread)}/g`)}
         ${live === null ? '' : line('Maybank sell vs live', `${srm(s.liveDiff)}/g`) + line('Value at live price', rm(s.liveValue))}</div>
-        <p class="note" style="margin-top:10px">Current value uses the Maybank sell price you entered. The live price is the world market price, so it differs from Maybank's. This account is counted in Total assets, so don't add the same grams as gold purchases.</p></div>`;
+        <p class="note" style="margin-top:10px">Current value uses the Maybank sell price you entered. The live price is the world market price, so it differs from Maybank's. This account is counted in Total assets, so don't add the same grams as gold purchases.</p></div>
+      <div class="group-head"><span>MIGA-i by month</span></div>
+      <p class="note" style="margin:0 6px 8px">Each month keeps the last price you entered. Total assets uses it for that month. Tap one to correct it.</p>
+      <div class="card list">${state.goldAccountHistory.filter(y => y.account === 'miga-i').reverse().map(y => `<button type="button" class="row" data-action="edit-miga-month" data-id="${esc(y.id)}">
+        <span class="row-main"><span class="row-title">${esc(monthLong(y.at.slice(0, 7)))}</span><span class="row-sub num">${accountGrams(y.grams)} × ${rm(y.sell)}/g</span></span>
+        <span class="row-amt num">${rm(goldAccountSummary(y).value)}</span></button>`).join('')}</div>`;
   }
-  function openMigaSheet() {
-    const x = migaRecord(), num = v => (v == null ? '' : esc(numText(v)));
+  // Update adds today's price, starting from the last one. Opening a month corrects that month.
+  function openMigaSheet(month = null) {
+    const x = month || migaRecord(), num = v => (v == null ? '' : esc(numText(v)));
     const money = (name, label, v, hint = '') => `<label class="field"><span class="lbl">${label}</span>
       <span class="prefix" style="display:block"><span>RM</span><input name="${name}" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${num(v)}"></span></label>${hint ? `<p class="field-hint">${hint}</p>` : ''}`;
     const read = fd => ({ grams: round(parseNum(fd.get('grams')), 4), buy: round(parseNum(fd.get('buy')), 4), sell: round(parseNum(fd.get('sell')), 4), paid: round(parseNum(fd.get('paid')), 2) });
-    openSheet(GOLD_ACCOUNTS['miga-i'], `
+    openSheet(month ? `MIGA-i in ${monthLong(month.at.slice(0, 7))}` : GOLD_ACCOUNTS['miga-i'], `
       <label class="field"><span class="lbl">Available grams</span><span class="suffix" style="display:block"><input name="grams" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${num(x?.grams)}"><span>g</span></span></label>
       ${money('buy', 'Maybank buy price per gram', x?.buy, 'What you pay to buy 1 g. This is the higher price.')}
       ${money('sell', 'Maybank sell price per gram', x?.sell, 'What you get when you sell 1 g. This is the lower price.')}
       <p class="field-hint warn" id="migaWarn" role="status"></p>
       ${money('paid', 'Total purchased', x?.paid)}
-      <label class="field"><span class="lbl">Date and time of the price</span><input type="datetime-local" name="at" value="${esc(x?.at || nowLocal())}"></label>
+      <label class="field"><span class="lbl">Date and time of the price</span><input type="datetime-local" name="at" value="${esc(month?.at || nowLocal())}"></label>
       <button type="button" class="btn" style="margin-top:8px" data-action="miga-now">Use the time now</button>
       <div class="calc num" id="migaCalc" aria-live="polite"></div>`, fd => {
-      const v = read(fd), at = String(fd.get('at') || '').slice(0, 16), id = goldAccountId('miga-i');
+      const v = read(fd), at = String(fd.get('at') || '').slice(0, 16), id = goldMonthId('miga-i', at.slice(0, 7));
       if (!(v.grams >= 0)) return 'Enter the available grams.';
       if (!(v.buy > 0)) return 'Enter the Maybank buy price per gram.';
       if (!(v.sell > 0)) return 'Enter the Maybank sell price per gram.';
       if (!(v.paid >= 0)) return 'Enter the total purchased in RM.';
       if (!isDateTime(at)) return 'Enter the date and time of the price.';
-      state.goldAccounts = [...state.goldAccounts.filter(y => y.id !== id),
-        { id, account: 'miga-i', ...v, at, updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }];
+      if (at > nowLocal()) return "The date and time can't be in the future.";
+      const moved = month && month.id !== id;
+      if (moved && state.goldAccountHistory.some(y => y.id === id) && !confirm(`${monthLong(at.slice(0, 7))} already has a price. Replace it?`)) return 'Pick another date.';
+      if (moved) tombstone(month.id);
+      const after = Math.max(state.deleted[id] || 0, state.deleted[goldAccountId('miga-i')] || 0) + 1;
+      setGoldHistory([...state.goldAccountHistory.filter(y => y.id !== id && !(moved && y.id === month.id)), { id, account: 'miga-i', ...v, at, updatedAt: Math.max(Date.now(), after) }]);
       save(); render(); saved(GOLD_ACCOUNTS['miga-i']);
     }, { onInput: () => {
       const v = read(new FormData(sheetForm)), ready = v.grams >= 0 && v.sell > 0 && v.paid >= 0, s = ready && goldAccountSummary(v);
       $('#migaWarn').textContent = v.sell > v.buy && v.buy > 0 ? 'The sell price is higher than the buy price. Check that they are not swapped.' : '';
       $('#migaCalc').innerHTML = `<span>Current value</span><b>${ready ? rm(s.value) : '–'}</b><span class="total">Gain / loss</span><b class="total">${ready ? gainHtml(s.gain, s.percent) : '–'}</b>`;
-    }, ...(x ? { deleteAction: 'delete-miga', deleteId: x.id } : {}) });
+    }, ...(month ? { deleteAction: 'delete-miga-month', deleteId: month.id } : x ? { deleteAction: 'delete-miga', deleteId: x.id } : {}) });
   }
 
   function openPriceSheet(date) {
@@ -4394,7 +4416,7 @@
       rows.push(coinRow(['Crypto price', p.date, 'Crypto', state.coins.find(c => c.coin === p.coin)?.symbol || p.coin], '', numText(p.myr))));
     if (state.cryptoValue?.value != null && state.crypto.some(x => !x.coinId))
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', 'Older purchases', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
-    state.goldAccounts.forEach(x => {
+    state.goldAccountHistory.forEach(x => {   // one row per month, like the account balances
       const s = goldAccountSummary(x);
       rows.push(['Gold account value', x.at.replace('T', ' '), GOLD_ACCOUNTS[x.account], `Total purchased RM ${x.paid.toFixed(2)}, buy price RM ${numText(x.buy)}/g, sell price RM ${numText(x.sell)}/g`,
         s.value.toFixed(2), '', s.value.toFixed(2), x.grams, '', '', '', '', '', '', s.average === null ? '' : s.average.toFixed(2)]);
@@ -4450,7 +4472,7 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.goldAccounts, ...next.marital,
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.goldAccounts, ...next.goldAccountHistory, ...next.marital,
           ...next.reliefs].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
@@ -4458,7 +4480,7 @@
       } else {
         if (!raw.settings) next.settings = state.settings;   // older backups have none
         if (!Array.isArray(raw.reliefs) && !Array.isArray(raw.taxYears)) Object.assign(next, { reliefs: state.reliefs, marital: state.marital });
-        if (!Array.isArray(raw.goldAccounts)) next.goldAccounts = state.goldAccounts;
+        if (!Array.isArray(raw.goldAccounts)) Object.assign(next, { goldAccounts: state.goldAccounts, goldAccountHistory: state.goldAccountHistory });
         next.lastBackup = Math.max(next.lastBackup, state.lastBackup);
         state = next;
       }
@@ -4554,12 +4576,19 @@
         break;
       case 'edit-miga': openMigaSheet(); break;
       case 'miga-now': sheetForm.elements.namedItem('at').value = nowLocal(); break;
+      case 'edit-miga-month': { const x = state.goldAccountHistory.find(v => v.id === id); if (x) openMigaSheet(x); break; }
       case 'delete-miga':
-        if (confirm('Delete your Maybank MIGA-i record? Your gold purchases stay.')) {
-          state.goldAccounts = state.goldAccounts.filter(x => x.id !== id);
-          tombstone(id); save(); sheet.close(); render(); toast('Maybank MIGA-i deleted');
+      case 'delete-miga-month': {
+        const month = el.dataset.action === 'delete-miga-month' && state.goldAccountHistory.find(x => x.id === id);
+        if (confirm(month ? `Delete the Maybank MIGA-i price for ${monthLong(month.at.slice(0, 7))}?` : 'Delete your Maybank MIGA-i account and all its months? Your gold purchases stay.')) {
+          const gone = state.goldAccountHistory.filter(x => (month ? x.id === id : x.account === 'miga-i'));
+          gone.forEach(x => tombstone(x.id));
+          if (!month) tombstone(id);
+          setGoldHistory(state.goldAccountHistory.filter(x => !gone.includes(x)));
+          save(); sheet.close(); render(); toast(month ? 'Month deleted' : 'Maybank MIGA-i deleted');
         }
         break;
+      }
       case 'clear-search':
         ui.search = { text: '', cat: '', from: '', to: '' };
         $('#expSearch').innerHTML = '';
@@ -4674,7 +4703,7 @@
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.coins, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals, ...state.goldAccounts,
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.coins, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals, ...state.goldAccounts, ...state.goldAccountHistory,
             ...state.marital, ...state.reliefs].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });

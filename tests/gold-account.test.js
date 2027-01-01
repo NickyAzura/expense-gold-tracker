@@ -48,5 +48,26 @@ t('a deleted account stays deleted until it is added again', () => {
   for (const m of both(gone, normalize({ goldAccounts: [miga({ updatedAt: 20 })] }))) assert.strictEqual(m.goldAccounts.length, 1);
 });
 
+const feb = extra => miga({ at: '2027-02-10T08:00', sell: 610, updatedAt: 20, ...extra });
+const sells = s => [s.goldAccountHistory.map(x => x.sell), s.goldAccounts.map(x => x.sell)];
+t('each month keeps its own price, and the newest one is the account', () => {
+  assert.deepStrictEqual(sells(normalize({ goldAccountHistory: [feb(), miga()] })), [[590.5, 610], [610]]);
+  // correcting an old month later doesn't make it the newest
+  assert.deepStrictEqual(sells(normalize({ goldAccountHistory: [feb(), miga({ sell: 580, updatedAt: 30 })] })), [[580, 610], [610]]);
+});
+t('a record from before the history becomes its month', () => {
+  assert.deepStrictEqual(sells(normalize({ goldAccounts: [miga()] })), [[590.5], [590.5]]);
+  for (const m of both(normalize({ goldAccountHistory: [miga()] }), normalize({ goldAccounts: [feb()] }))) assert.deepStrictEqual(sells(m), [[590.5, 610], [610]]);
+});
+t('a deleted month stays deleted, and the one before it becomes the newest', () => {
+  const a = normalize({ goldAccountHistory: [miga(), feb()] });
+  const b = normalize({ goldAccountHistory: [miga()], deleted: { 'goldacc-miga-i-2027-02': 25 } });
+  for (const m of both(a, b)) assert.deepStrictEqual(sells(m), [[590.5], [590.5]]);
+  for (const m of both(a, normalize({ goldAccounts: [feb()], deleted: b.deleted }))) assert.deepStrictEqual(sells(m), [[590.5], [590.5]]);
+});
+t('deleting the account removes every month', () => {
+  for (const m of both(normalize({ goldAccountHistory: [miga(), feb()] }), normalize({ deleted: { 'goldacc-miga-i': 20 } }))) assert.deepStrictEqual(sells(m), [[], []]);
+});
+
 console.log(failed ? `\n${failed} failed` : '\nAll passed');
 process.exitCode = failed ? 1 : 0;
