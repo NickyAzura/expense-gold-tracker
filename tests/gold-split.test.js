@@ -63,6 +63,12 @@ t('splits and settings sync, and deleted splits stay deleted', () => {
   assert.deepStrictEqual([m.settings.service, m.settings.sst, m.settings.proxy], [5, 8, 'https://x.workers.dev/']);
   assert.strictEqual(merge(normalize({ deleted: { s: 20 } }), a).splits.length, 0);
 });
+t('the built-in price address is not saved as an override, but another one is', () => {
+  const proxy = v => normalize({ settings: { proxy: v, updatedAt: 9 } }).settings.proxy;
+  assert.strictEqual(normalize({}).settings.proxy, '');
+  assert.strictEqual(proxy('https://gold-price-proxy.nicky-azura.workers.dev'), '');
+  assert.strictEqual(proxy('https://other.example/'), 'https://other.example/');
+});
 
 console.log(failed ? `\n${failed} failed` : '\nAll passed');
 process.exit(failed ? 1 : 0);
