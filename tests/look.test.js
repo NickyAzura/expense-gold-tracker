@@ -1,4 +1,4 @@
-// Tests for the colours, text sizes and app name in index.html and manifest.json.
+// Tests for the colours, text sizes, scripts and app name in index.html and manifest.json.
 // Run with:  node tests/look.test.js
 'use strict';
 const assert = require('assert');
@@ -34,6 +34,11 @@ t('every font size follows the Large text setting', () => {
   const sizes = [...css.matchAll(/font(?:-size)?: ([^;]*)/g)].map(m => m[1]).filter(v => /\dpx/.test(v));
   assert.ok(sizes.length > 60);
   assert.deepStrictEqual(sizes.filter(v => !v.includes('var(--fs)')), []);
+});
+t('every script in the page parses', () => {
+  const scripts = [...html.matchAll(/<script(?: id="app")?>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  assert.ok(scripts.length >= 2);
+  scripts.forEach(code => new Function(code));
 });
 t('the home-screen name is Gold & Spend', () => {
   const m = JSON.parse(read('manifest.json'));

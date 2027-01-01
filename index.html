@@ -633,6 +633,16 @@
   const DEFAULT_PROXY = 'https://gold-price-proxy.nicky-azura.workers.dev/';
   // Service charge and SST percentages for new splits, and an optional address to use instead of
   // the built-in gold price proxy. Empty means the built-in one.
+  const RELIEF_TYPES = { individual: 'Individual', lifestyle: 'Lifestyle', sports: 'Sports' };
+  const CAP_STATUS = { confirmed: 'Confirmed', proposed: 'Proposed' };
+  const MARITAL = { single: 'Single', married: 'Married' };
+  // Tax caps belong to the year of the expense. These two years come filled in; any year can be edited.
+  const taxYearId = year => `tax-${year}`;
+  const defaultTaxYears = () => [[2026, 'confirmed'], [2027, 'proposed']].map(([year, status]) => ({
+    id: taxYearId(year), year, status, marital: '',
+    caps: { individual: { limit: 9000, note: '' }, lifestyle: { limit: 2500, note: '' }, sports: { limit: 1000, note: '' } }, updatedAt: 0,
+  }));
+
   const DEFAULT_SETTINGS = { service: 10, sst: 6, sstOnService: false, proxy: '' };
 
   const DEFAULT_CATEGORIES = [
@@ -804,6 +814,16 @@
     });
   }
 
+  // How much of a year's cap each relief type has used. Nothing above the cap counts as used.
+  function capUsage(expenses, taxYear) {
+    return Object.keys(RELIEF_TYPES).map(type => {
+      const { limit, note } = taxYear.caps[type];
+      const total = round(sum(expenses.filter(x => x.taxRelief && x.reliefType === type && yearOf(x.date) === taxYear.year), x => x.amount), 2);
+      const used = Math.min(total, limit);
+      return { type, limit, note, total, used, left: round(limit - used, 2), over: round(total - used, 2), percent: limit ? round(used / limit * 100, 6) : total ? 100 : 0 };
+    });
+  }
+
   // A year's tax relief expenses, grouped by category with the largest group first.
   function taxReliefGroups(expenses, year) {
     const groups = new Map();
@@ -943,7 +963,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], taxYears: defaultTaxYears(), receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -974,7 +994,8 @@
       .map(x => ({
         id: String(x.id || uid()), date: x.date, amount: round(x.amount, 2),
         category: categories.some(c => c.id === x.category) ? x.category : 'other',
-        note: String(x.note || '').slice(0, 120), taxRelief: x.taxRelief === true, createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+        note: String(x.note || '').slice(0, 120), taxRelief: x.taxRelief === true,
+        reliefType: x.taxRelief === true && Object.hasOwn(RELIEF_TYPES, x.reliefType) ? x.reliefType : '', createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
 
     const gold = (Array.isArray(raw.gold) ? raw.gold : [])
@@ -1077,6 +1098,17 @@
       .filter(x => x && Number.isFinite(x.limit) && x.limit > 0 && categories.some(c => c.id === x.category))
       .map(x => [x.category, { id: budgetId(x.category), category: x.category, limit: round(x.limit, 2), updatedAt: Number(x.updatedAt) || 0 }])).values()];
 
+    const taxYears = new Map(defaultTaxYears().map(x => [x.id, x]));
+    for (const x of Array.isArray(raw.taxYears) ? raw.taxYears : []) {
+      if (!x || !Number.isInteger(x.year) || x.year < 1900 || x.year > 9999 || !Object.keys(RELIEF_TYPES).every(t => Number.isFinite(x.caps?.[t]?.limit) && x.caps[t].limit >= 0)) continue;
+      const id = taxYearId(x.year);
+      taxYears.set(id, {
+        id, year: x.year, status: x.status === 'confirmed' ? 'confirmed' : 'proposed', marital: Object.hasOwn(MARITAL, x.marital) ? x.marital : '',
+        caps: Object.fromEntries(Object.keys(RELIEF_TYPES).map(t => [t, { limit: round(x.caps[t].limit, 2), note: String(x.caps[t].note || '').slice(0, 200) }])),
+        updatedAt: Number(x.updatedAt) || 0,
+      });
+    }
+
     // Gold goals. Up to version 2.2 there was a single goal with no year (goldGoal). It becomes the
     // yearly goal for 2027, the year this changed, so every device converts it the same way.
     const oldGoal = raw.goldGoal && typeof raw.goldGoal === 'object' ? { ...raw.goldGoal, year: 2027, period: 'year' } : null;
@@ -1116,7 +1148,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoals, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoals, taxYears: [...taxYears.values()], receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1132,7 +1164,8 @@
       for (const y of ys) { const x = byId.get(y.id); if (!x || stamp(y) > stamp(x)) byId.set(y.id, y); }
       return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
     };
-    const tagged = new Map([...a.expenses, ...b.expenses].filter(x => x.taxRelief).map(x => [x.id, stamp(x)]));
+    // Tax tags by entry and age. An entry with a relief type comes last, so the type is kept.
+    const tagged = new Map([...a.expenses, ...b.expenses].filter(x => x.taxRelief).sort((x, y) => !!x.reliefType - !!y.reliefType).map(x => [`${x.id} ${stamp(x)}`, x.reliefType]));
     // A photo whose expense was deleted goes too.
     const expenses = pick(a.expenses, b.expenses), expenseIds = new Set(expenses.map(x => x.id));
     const receipts = pick(a.receipts, b.receipts).filter(x => {
@@ -1142,9 +1175,9 @@
     return normalize({
       version: 1, deleted, receipts,
       categories: pick(a.categories, b.categories),
-      // A device on an older version drops the tax relief tag without editing the entry, so if both
-      // copies are otherwise the same age, keep the tag.
-      expenses: expenses.map(x => (!x.taxRelief && tagged.get(x.id) === stamp(x) ? { ...x, taxRelief: true } : x)),
+      // A device on an older version drops the tax relief tag or type without editing the entry, so if
+      // both copies are otherwise the same age, keep them.
+      expenses: expenses.map(x => (!x.reliefType && tagged.has(`${x.id} ${stamp(x)}`) ? { ...x, taxRelief: true, reliefType: tagged.get(`${x.id} ${stamp(x)}`) } : x)),
       gold: pick(a.gold, b.gold),
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
@@ -1156,6 +1189,7 @@
       billSkips: pick(a.billSkips, b.billSkips),
       lastBackup: Math.max(a.lastBackup, b.lastBackup),
       goldGoals: pick(a.goldGoals, b.goldGoals),
+      taxYears: pick(a.taxYears, b.taxYears),
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
@@ -1409,17 +1443,59 @@
       <span class="row-amt" aria-hidden="true">›</span></button>`;
   }
 
+  const taxYearFor = year => state.taxYears.find(x => x.year === year);
+
+  function capsHtml() {
+    const year = ui.year, t = taxYearFor(year), filed = `Filed in ${year + 1} as YA ${year}`;
+    if (!t) return `<div class="section-title"><span>Caps for ${year}</span></div>
+      <div class="card btn-stack"><p class="note">${filed}. No caps for this year yet.</p><button type="button" class="btn" data-action="edit-caps">Set caps for ${year}</button></div>`;
+    const other = state.expenses.filter(x => x.taxRelief && !x.reliefType && yearOf(x.date) === year);
+    return `<div class="section-title"><span>Caps for ${year}</span><button type="button" style="min-height:44px" data-action="edit-caps">Edit caps</button></div>
+      <div class="card" style="padding:14px 16px"><div><span class="chip-tag" style="margin-left:0">${CAP_STATUS[t.status]}</span></div>
+        <p class="note" style="margin-top:6px">${filed}${t.marital ? ` · ${MARITAL[t.marital]}` : ''}</p>
+        ${capUsage(state.expenses, t).map(c => progressHtml(RELIEF_TYPES[c.type], `Cap ${rm(c.limit)}`, c.percent, '',
+          `Used ${rm(c.used)} · Left ${rm(c.left)}${c.over ? `<br>Total ${rm(c.total)}, which is ${rm(c.over)} over the cap.` : ''}${c.note ? `<br><span style="overflow-wrap:anywhere">Note: ${esc(c.note)}</span>` : ''}`)).join('')}
+        ${other.length ? `<p class="note" style="margin-top:10px">${other.length} ${other.length === 1 ? 'entry' : 'entries'} (${rm(sum(other, x => x.amount))}) without a relief type ${other.length === 1 ? "isn't" : "aren't"} counted here. Open an entry to choose one.</p>` : ''}</div>`;
+  }
+
+  function openCapsSheet() {
+    const year = ui.year, existing = taxYearFor(year);
+    // A new year starts from the closest year's caps, ready to change.
+    const near = [...state.taxYears].sort((a, b) => Math.abs(a.year - year) - Math.abs(b.year - year) || b.year - a.year)[0];
+    const x = existing || { status: 'proposed', marital: '', caps: Object.fromEntries(Object.keys(RELIEF_TYPES).map(t => [t, { limit: near.caps[t].limit, note: '' }])) };
+    const choice = (name, label, options, value) => `<div class="field"><span class="lbl">${label}</span><div class="seg">${Object.entries(options).map(([v, text]) => `
+      <label><input type="radio" name="${name}" value="${v}" ${v === value ? 'checked' : ''}><span>${text}</span></label>`).join('')}</div></div>`;
+    openSheet(`Tax caps for ${year}`, `
+      <p class="note large">Filed in ${year + 1} as YA ${year}.</p>
+      ${choice('status', 'These caps are', CAP_STATUS, x.status)}
+      ${choice('marital', 'Single or married', MARITAL, x.marital)}
+      ${Object.entries(RELIEF_TYPES).map(([t, label]) => `
+        <label class="field"><span class="lbl">${label} cap</span><span class="prefix" style="display:block"><span>RM</span><input name="cap-${t}" inputmode="decimal" value="${x.caps[t].limit.toFixed(2)}" autocomplete="off"></span></label>
+        <label class="field"><span class="lbl">${label} notes (optional)</span><input name="note-${t}" maxlength="200" value="${esc(x.caps[t].note)}" autocomplete="off"></label>`).join('')}`, fd => {
+      const caps = {}, id = taxYearId(year);
+      for (const [t, label] of Object.entries(RELIEF_TYPES)) {
+        const limit = round(parseNum(fd.get(`cap-${t}`)), 2);
+        if (!String(fd.get(`cap-${t}`)).trim() || !(limit >= 0)) return `Enter the ${label} cap.`;
+        caps[t] = { limit, note: String(fd.get(`note-${t}`) || '').trim().slice(0, 200) };
+      }
+      state.taxYears = [...state.taxYears.filter(v => v.id !== id),
+        { id, year, status: fd.get('status') === 'confirmed' ? 'confirmed' : 'proposed', marital: String(fd.get('marital') || ''), caps, updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }];
+      save(); render(); saved(`Tax caps for ${year}`);
+    });
+  }
+
   function renderTax() {
     const groups = taxReliefGroups(state.expenses, ui.year), n = sum(groups, g => g.items.length);
     $('#view-tax').innerHTML = `
       <button type="button" class="btn" style="margin-bottom:14px" data-action="tab" data-view="expenses">‹ Back to Expenses</button>
       <div class="card hero"><div class="label">Tax relief total for ${ui.year}</div>
         <div class="value num">${rm(sum(groups, g => g.total))}</div><div class="sub">${n} ${n === 1 ? 'entry' : 'entries'}</div></div>
+      ${capsHtml()}
       ${n ? `<button type="button" class="btn primary" style="margin-bottom:6px" data-action="export-tax">Export this list (CSV)</button>
         <button type="button" class="btn" style="margin:4px 0 6px" data-action="tab" data-view="receipts">📷 Tax receipts</button>
         ${groups.map(g => { const c = catById(g.category); return `<div class="group-head"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="num">${rm(g.total)}</span></div>
           <div class="card list">${g.items.map(expenseRow).join('')}</div>`; }).join('')}
-        <p class="note">This adds up what you tagged. It doesn't check the official limits for each type of relief.</p>`
+        <p class="note">This adds up what you tagged, using the caps you set.</p>`
         : emptyHtml('📋', `No tax relief entries for ${ui.year} yet.<br>Already logged it? Open the expense and tick <b>Counts for tax relief</b>.`, 'add-tax-expense', 'Add a tax relief expense')}`;
   }
 
@@ -1485,7 +1561,7 @@
     return `<button type="button" class="row" data-action="edit-expense" data-id="${esc(x.id)}">
       <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
       <span class="row-main">
-        <span class="row-title">${esc(x.note || c.name)}${x.taxRelief ? ' <span class="chip-tag">Tax relief</span>' : ''}</span>
+        <span class="row-title">${esc(x.note || c.name)}${x.taxRelief ? ` <span class="chip-tag">${RELIEF_TYPES[x.reliefType] || 'Tax'} relief</span>` : ''}</span>
         <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}${photosOf(x.id).length ? ` · 📷 ${photosOf(x.id).length}` : ''}</span>
       </span>
       <span class="row-amt num">${rm(x.amount)}</span>
@@ -1628,7 +1704,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.3<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.4<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2409,6 +2485,8 @@
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
       <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>
       <label class="sp-check" style="min-height:var(--tap)"><input type="checkbox" name="taxRelief" ${x.taxRelief ? 'checked' : ''}> Counts for tax relief</label>
+      <label class="field" id="reliefField" hidden><span class="lbl">Type of relief</span><select name="reliefType"><option value="">Other, or not sure</option>${Object.entries(RELIEF_TYPES).map(([v, label]) =>
+        `<option value="${v}" ${v === x.reliefType ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       ${photoFormHtml()}`;
 
     openSheet(existing ? 'Edit expense' : scan ? 'Check scanned expense' : 'New expense', body, fd => {
@@ -2420,13 +2498,13 @@
       if (!isISODate(date)) return 'Pick a date.';
       if (!state.categories.some(c => c.id === category)) return 'Pick a category.';
       const note = String(fd.get('note') || '').trim().slice(0, 120);
-      const taxRelief = fd.has('taxRelief');
+      const taxRelief = fd.has('taxRelief'), reliefType = taxRelief ? String(fd.get('reliefType') || '') : '';
 
       const now = Date.now();
       const target = existing && state.expenses.find(v => v.id === existing.id);
-      if (target) Object.assign(target, { amount, date, category, note, taxRelief, updatedAt: now });
+      if (target) Object.assign(target, { amount, date, category, note, taxRelief, reliefType, updatedAt: now });
       const expenseId = existing?.id || uid();
-      if (!target) state.expenses.push({ id: expenseId, amount, date, category, note, taxRelief, createdAt: existing?.createdAt || now, updatedAt: now });
+      if (!target) state.expenses.push({ id: expenseId, amount, date, category, note, taxRelief, reliefType, createdAt: existing?.createdAt || now, updatedAt: now });
       ui.lastCategory = category;
       savePhotoForm(expenseId);
       save();
@@ -2844,6 +2922,7 @@
     const f = photoForm, field = $('#photoField');
     if (!f || !field) return;
     const ids = [...f.saved.filter(id => !f.remove.includes(id)), ...f.add];
+    $('#reliefField').hidden = !sheetForm.elements.namedItem('taxRelief').checked;
     field.hidden = !sheetForm.elements.namedItem('taxRelief').checked && !ids.length;
     $('#photoList').innerHTML = ids.map((id, i) => `<div class="photo"><span class="thumb" data-thumb="${esc(id)}">${thumbHtml(id)}</span>
       <button type="button" class="x" data-photo="remove" data-id="${esc(id)}" aria-label="Remove photo ${i + 1}">✕</button></div>`).join('');
@@ -3629,9 +3708,9 @@
 
   function exportCSV() {
     const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Market 999 price (RM/g)', 'Market price at purity (RM/g)',
-      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief', 'Receipt photos']];
+      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief', 'Receipt photos', 'Relief type']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
-      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '', photosOf(x.id).length || '']));
+      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '', photosOf(x.id).length || '', RELIEF_TYPES[x.reliefType] || '']));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
       const saved = priceOn(t.date), c = saved && comparePaid(t, saved.p999);
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
@@ -3654,6 +3733,8 @@
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
     state.bills.forEach(b => rows.push(['Recurring bill', '', catById(b.category).name, `${b.name}: RM ${b.amount.toFixed(2)}, due on day ${b.day} of each month`]));
     [...state.goldGoals].sort((a, b) => a.id.localeCompare(b.id)).forEach(g => rows.push(['Gold goal', '', g.period === 'month' ? 'Monthly' : 'Yearly', `${g.year}: ${g.grams} g of ${g.purity}${g.period === 'month' ? ' each month' : ''}`]));
+    [...state.taxYears].sort((a, b) => a.year - b.year).forEach(t => Object.entries(RELIEF_TYPES).forEach(([type, label]) => rows.push(['Tax cap', '', label,
+      `${t.year} (YA ${t.year}), ${CAP_STATUS[t.status]}${t.marital ? `, ${MARITAL[t.marital]}` : ''}: RM ${t.caps[type].limit.toFixed(2)}${t.caps[type].note ? `. ${t.caps[type].note}` : ''}`])));
     // Price history: only the market price columns are filled in, so the amount columns still add up.
     state.prices.forEach(x => rows.push(['Gold price', x.date, x.manual ? 'Typed in' : 'Saved automatically', '', '', '', '', '', '', '', '',
       x.p999.toFixed(2), '', (x.p999 * priceFactor('916')).toFixed(2), '', '', '']));
@@ -3665,9 +3746,12 @@
 
   function exportTaxCSV() {
     const groups = taxReliefGroups(state.expenses, ui.year);
-    const rows = [['Category', 'Date', 'Description', 'Amount (RM)'],
-      ...groups.flatMap(g => g.items.map(x => [catById(g.category).name, x.date, x.note, x.amount.toFixed(2)])),
+    const rows = [['Category', 'Date', 'Description', 'Amount (RM)', 'Relief type'],
+      ...groups.flatMap(g => g.items.map(x => [catById(g.category).name, x.date, x.note, x.amount.toFixed(2), RELIEF_TYPES[x.reliefType] || ''])),
       ['Total', '', '', sum(groups, g => g.total).toFixed(2)]];
+    const t = taxYearFor(ui.year);
+    if (t) rows.push([], [`Caps for ${t.year} (YA ${t.year})`, CAP_STATUS[t.status], MARITAL[t.marital] || ''], ['Relief type', 'Cap (RM)', 'Total (RM)', 'Used (RM)', 'Left (RM)', 'Over (RM)', 'Notes'],
+      ...capUsage(state.expenses, t).map(c => [RELIEF_TYPES[c.type], ...[c.limit, c.total, c.used, c.left, c.over].map(v => v.toFixed(2)), c.note]));
     download(`tax-relief-${ui.year}.csv`, '\uFEFF' + csv(rows), 'text/csv;charset=utf-8');
   }
 
@@ -3688,12 +3772,13 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...(Array.isArray(raw.taxYears) ? next.taxYears : [])].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
         if (!raw.settings) next.settings = state.settings;   // older backups have none
+        if (!Array.isArray(raw.taxYears)) next.taxYears = state.taxYears;
         next.lastBackup = Math.max(next.lastBackup, state.lastBackup);
         state = next;
       }
@@ -3741,6 +3826,7 @@
       case 'welcome-sign-in': sheet.close(); signIn(); break;
       case 'edit-budgets': openBudgetSheet(); break;
       case 'edit-goal': openGoalSheet(); break;
+      case 'edit-caps': openCapsSheet(); break;
       case 'statement': openStatementSheet(); break;
       case 'add-bill': openBillSheet(); break;
       case 'edit-bill': { const b = state.bills.find(v => v.id === id); if (b) openBillSheet(b); break; }
@@ -3862,11 +3948,12 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, tax caps you changed, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals,
+            ...state.taxYears.filter(t => !defaultTaxYears().some(d => d.id === t.id))].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
@@ -3876,7 +3963,7 @@
           ui.splitDraft = null;
           state.deleted = deleted;
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
-          [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
+          [...state.categories, ...state.accounts, ...state.taxYears].forEach(x => { x.updatedAt = now + 1; });   // the built-in ones stay
           save(); ui.catFilter = null; render(); toast('All data deleted');
         }
         break;
