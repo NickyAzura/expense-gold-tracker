@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const begin = html.indexOf('  /* ================= Constants');
 const end = html.indexOf('  function load()');
 if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
-const { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages } = new Function(html.slice(begin, end) + '\nreturn { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages };')();
+const { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages, priceIsOld } = new Function(html.slice(begin, end) + '\nreturn { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages, priceIsOld };')();
 
 let failed = 0;
 function t(name, fn) {
@@ -92,6 +92,12 @@ t('the built-in price address is not saved as an override, but another one is', 
   assert.strictEqual(normalize({}).settings.proxy, '');
   assert.strictEqual(proxy('https://gold-price-proxy.nicky-azura.workers.dev'), '');
   assert.strictEqual(proxy('https://other.example/'), 'https://other.example/');
+});
+
+t('the saved price is fetched again after an hour, on a new day, or if its time is wrong', () => {
+  const now = Date.parse('2027-01-01T15:39:00Z'), MIN = 60_000, old = (ago, day = '2027-01-01') => priceIsOld({ day, at: now - ago }, now, '2027-01-01');
+  assert.deepStrictEqual([old(0), old(59 * MIN), old(60 * MIN), old(101 * MIN)], [false, false, true, true]);
+  assert.deepStrictEqual([old(5 * MIN, '2026-12-31'), old(-5 * MIN), priceIsOld(null, now, '2027-01-01'), priceIsOld({ day: '2027-01-01' }, now, '2027-01-01')], [true, true, true, true]);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nAll passed');

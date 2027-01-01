@@ -454,6 +454,7 @@
   .price-card .k { font-size: calc(13px * var(--fs)); color: var(--muted); }
   .price-card .v { font-size: calc(20px * var(--fs)); font-weight: 700; letter-spacing: -0.01em; }
   .price-card .note { margin-top: 6px; }
+  .price-card .note:empty { display: none; }
   .price-card .fail { color: var(--danger); font-weight: 600; }
 
   .gold-item + .gold-item { border-top: 1px solid var(--border); }
@@ -859,6 +860,10 @@
       return n.includes('.') ? amount.startsWith(n) : amount.split('.')[0] === String(Number(n));
     });
   }
+
+  // The saved gold price is fetched again once it's an hour old, from another day, or has no valid time.
+  const PRICE_MAX_AGE = 3600_000;
+  const priceIsOld = (latest, now, today) => !latest || latest.day !== today || !(latest.at <= now && now - latest.at < PRICE_MAX_AGE);
 
   // Expenses by month, in the order given. Totals and counts cover the whole list, but only the first
   // `limit` entries are kept to show.
@@ -1900,7 +1905,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.7<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.8<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2155,16 +2160,19 @@
 
   /* ================= Gold price ================= */
   // Prices come through the built-in proxy, or the one in Settings. The latest one is kept on this device and refreshed
-  // once a day. The first price of each day goes into the price history, which syncs.
+  // when it's more than an hour old. The first price of each day goes into the price history, which syncs.
   const PRICE_KEY = 'expense-gold-tracker/price';
   const readPrice = raw => (raw && raw.xauusd > 0 && raw.usdmyr > 0 && isISODate(raw.day) ? raw : null);
-  const price = { latest: readPrice(readJSON(localStorage, PRICE_KEY)), busy: false, error: '', locking: false, noPrice: new Set() };
+  const price = { latest: readPrice(readJSON(localStorage, PRICE_KEY)), busy: false, error: '', updated: false, locking: false, noPrice: new Set() };
   const per999 = p => p.xauusd * p.usdmyr / TROY_OUNCE_G;
 
   async function fetchPrice(date) {
-    const res = await fetch((state.settings.proxy || DEFAULT_PROXY) + (date ? `?date=${date}` : ''), { signal: AbortSignal.timeout(20_000) });
+    const res = await fetch((state.settings.proxy || DEFAULT_PROXY) + (date ? `?date=${date}` : ''),
+      { signal: AbortSignal.timeout(20_000), cache: date ? 'default' : 'no-store' });   // for today's price, never reuse the browser's copy
+    if (!date) console.info('Gold price: the proxy answered', res.status, 'from', res.url);
     if (!res.ok) throw Object.assign(new Error(`the proxy answered ${res.status}`), { status: res.status });
     const p = await res.json();
+    if (!date) console.info('Gold price: received', JSON.stringify(p));
     if (!(Number.isFinite(p?.xauusd) && p.xauusd > 0 && Number.isFinite(p.usdmyr) && p.usdmyr > 0)) throw new Error('the proxy sent no price');
     return p;
   }
@@ -2172,16 +2180,21 @@
   const showsPrice = () => ui.view === 'summary' || ui.view === 'gold';
   async function refreshPrice(force = false) {
     if (price.busy) return;
-    if (force || price.latest?.day !== todayISO()) {
-      price.busy = true;
+    if (force || priceIsOld(price.latest, Date.now(), todayISO())) {
+      price.busy = true; price.updated = false;
       if (showsPrice()) render();
       try {
         const p = await fetchPrice();
         price.latest = { day: todayISO(), at: Date.now(), xauusd: p.xauusd, usdmyr: p.usdmyr };
         price.error = '';
         try { localStorage.setItem(PRICE_KEY, JSON.stringify(price.latest)); } catch { /* storage full: keep it in memory */ }
+        console.info('Gold price: saved', JSON.stringify(price.latest), 'fetched at', new Date(price.latest.at).toString());
+        price.updated = true;
+        clearTimeout(price.timer);
+        price.timer = setTimeout(() => { price.updated = false; document.getElementById('priceStatus')?.replaceChildren(); }, 60_000);   // no longer "just now"
       } catch (err) {
-        price.error = navigator.onLine ? `Couldn't update the price: ${err.message}.` : "You're offline, so the price wasn't updated.";
+        console.warn('Gold price: not updated, still showing', JSON.stringify(price.latest), err);
+        price.error = navigator.onLine ? `Couldn't update the price: ${err.name === 'TimeoutError' ? 'it took too long' : err instanceof TypeError ? "the price service couldn't be reached" : err.message}.` : "You're offline, so the price wasn't updated.";
       }
       price.busy = false;
       if (showsPrice()) render();
@@ -2333,15 +2346,16 @@
       ? new Date(p.at).toLocaleString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
       : `${dateLabel(p.day)} ${p.day.slice(0, 4)}`);
     const note = price.busy ? (p ? '' : 'Getting the price…')
-      : price.error ? `<span class="fail">Price unavailable.</span> ${p ? 'Showing the last saved price.' : 'It will try again when you reopen the app.'}`
-      : p ? '' : 'No price yet.';
+      : price.error ? `<span class="fail">${esc(price.error)}</span> ${p ? 'Showing the last saved price.' : ''}`
+      : price.updated ? '✓ Updated just now' : p ? '' : 'No price yet.';
     return `<div class="card price-card">
       <div class="top"><b>Today's gold price</b>${p ? `<span>${price.busy ? 'Updating…' : `Updated ${esc(updated)}`}</span>` : ''}</div>
       ${p ? `<div class="vals num">
         <div><div class="k">999 per gram</div><div class="v">${rm(per999(p))}</div></div>
         <div><div class="k">916 per gram</div><div class="v">${rm(per999(p) * priceFactor('916'))}</div></div>
       </div>` : ''}
-      ${note ? `<p class="note" role="status">${note}</p>` : ''}
+      <p class="note" role="status" id="priceStatus">${note}</p>
+      <button type="button" class="btn" style="margin-top:10px" data-action="refresh-price" ${price.busy ? 'disabled' : ''}>${price.busy ? 'Updating…' : 'Refresh price'}</button>
     </div>`;
   }
 
@@ -4367,9 +4381,10 @@
   refreshPrice();
   checkForUpdate();
   showWelcomeOnce();
-  // Look for a new day's price and a new version when the app comes back, or while it stays open.
+  // Look for a newer price and a new version when the app comes back, or while it stays open.
   const whenVisible = () => { if (document.visibilityState === 'visible') { refreshPrice(); checkForUpdate(); } };
   document.addEventListener('visibilitychange', whenVisible);
+  window.addEventListener('pageshow', e => { if (e.persisted) whenVisible(); });   // brought back from memory
   setInterval(whenVisible, 30 * 60_000);
 })();
 </script>
