@@ -113,7 +113,11 @@
     color: #f8fafc; border: 0;
   }
   .hero.gold { background: linear-gradient(135deg, #ffd766, #f0b429 60%, #c98a14); color: var(--gold-ink); }
-  .hero.miga { background: linear-gradient(135deg, #2563eb, #1e3a8a); color: #fff; margin-bottom: 10px; }
+  .hero.miga, .hero.blue { background: linear-gradient(135deg, #2563eb, #1e3a8a); color: #fff; }
+  .hero.miga { margin-bottom: 10px; }
+  .hero.green { background: linear-gradient(135deg, #15803d, #14532d); color: #fff; }
+  .hero.red { background: linear-gradient(135deg, #b91c1c, #7f1d1d); color: #fff; }
+  .hero:is(.blue, .green, .red) :is(.label, .sub) { opacity: 1; }   /* small white text stays easy to read */
   .hero.miga { padding: 14px 16px; }
   .hero.miga .value, :root[data-large] .hero.miga .value { font-size: calc(22px * var(--fs)); }
   .gold-group { font-size: calc(19px * var(--fs)); margin: 28px 4px 4px; padding-top: 14px; border-top: 1px solid var(--border); }
@@ -122,6 +126,8 @@
   .gold-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
   .gold-overview .all { grid-column: 1 / -1; }
   /* Amounts shrink to fit their block, so a number never breaks in two. */
+  .gold-overview .all { background: linear-gradient(135deg, #ffd75e, #f5b301) border-box; border-color: transparent; border-radius: var(--radius); color: #1a1200; }
+  .gold-overview .all .k { color: inherit; }
   .gold-overview .stat { container-type: inline-size; }
   .gold-overview .stat .v { font-size: min(calc(20px * var(--fs)), 13cqi); overflow-wrap: anywhere; }
   .gold-overview .all .v { font-size: min(calc(36px * var(--fs)), 11cqi); font-weight: 800; }
@@ -1953,7 +1959,7 @@
     const filterCat = ui.catFilter ? catById(ui.catFilter) : null;
 
     $('#expBody').innerHTML = `
-      <div class="card hero">
+      <div class="card hero blue">
         <div class="label">Total spent in ${ui.year}</div>
         <div class="value num">${rm(total)}</div>
         <div class="sub">${yearList.length} ${yearList.length === 1 ? 'expense' : 'expenses'}${avg ? ` · avg ${rm(avg)} / month` : ''}</div>
@@ -2135,7 +2141,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.19<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.20<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2215,7 +2221,7 @@
         <span>${esc(monthLong(ym))}</span>
         <button type="button" data-action="month-next" aria-label="Next month">›</button>
       </div>
-      <div class="card hero">
+      <div class="card hero ${s.left < -0.004 ? 'red' : 'green'}">
         <div class="label">Left over in ${esc(mon)}</div>
         <div class="value num">${s.left < -0.004 ? '−' : ''}${rm(Math.abs(s.left))}</div>
         <div class="sub">Income − spending − saving</div>
