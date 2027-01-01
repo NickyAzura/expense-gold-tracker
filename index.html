@@ -428,6 +428,20 @@
   .link-row { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); margin-bottom: 14px; }
   .budget-field { display: grid; grid-template-columns: 1fr 150px; gap: 12px; align-items: center; margin-top: 10px; font-weight: 600; }
 
+  /* ---------- Receipt photos ---------- */
+  .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .photo { min-width: 0; border: 0; padding: 0; background: none; text-align: left; position: relative; }
+  .thumb { display: grid; place-items: center; aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); font-size: 28px; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .photo .cap { display: block; font-size: 13px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .photo .cap b { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .photo .x { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; border: 0; border-radius: 999px; background: rgba(2, 6, 23, .75); color: #fff; font-size: 18px; }
+  .photo-full { overflow: auto; max-height: 65vh; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); display: grid; place-items: center; min-height: 160px; }
+  .photo-full img { display: block; width: 100%; cursor: zoom-in; }
+  .photo-full.zoom { display: block; }
+  .photo-full.zoom img { width: auto; max-width: none; cursor: zoom-out; }
+  .photo-status.bad { color: var(--danger); font-weight: 650; }
+
   /* ---------- Bill split ---------- */
   .sp-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
   .sp-add .btn { width: auto; }
@@ -462,6 +476,7 @@
 <main>
   <section class="view" id="view-expenses"></section>
   <section class="view" id="view-tax" hidden></section>
+  <section class="view" id="view-receipts" hidden></section>
   <section class="view" id="view-gold" hidden></section>
   <section class="view" id="view-summary" hidden></section>
   <section class="view" id="view-split" hidden></section>
@@ -504,6 +519,8 @@
 
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 <input type="file" id="receiptFile" accept="image/*" hidden>
+<input type="file" id="photoCamera" accept="image/*" capture="environment" hidden>
+<input type="file" id="photoPick" accept="image/*" multiple hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script id="app">
@@ -547,7 +564,8 @@
     { id: 'cash',    name: 'Cash',         type: 'cash' },
   ];
   const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
-  const VIEWS = ['expenses', 'tax', 'gold', 'summary', 'split', 'data'];   // 'tax' opens from the Expenses tab
+  const VIEWS = ['expenses', 'tax', 'receipts', 'gold', 'summary', 'split', 'data'];
+  const EXPENSE_VIEWS = ['tax', 'receipts'];   // screens opened from the Expenses tab
 
   const TROY_OUNCE_G = 31.1034768;
   // The built-in gold price proxy (see the proxy folder).
@@ -656,6 +674,61 @@
     return [...groups].map(([category, items]) => ({ category, items, total: round(sum(items, x => x.amount), 2) })).sort((a, b) => b.total - a.total);
   }
 
+  // Tax relief entries that have photos, newest year first, then by category.
+  function receiptGroups(expenses, receipts) {
+    const photos = new Map();
+    [...receipts].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).forEach(p => photos.set(p.expenseId, [...(photos.get(p.expenseId) || []), p]));
+    const withPhotos = expenses.filter(x => x.taxRelief && photos.has(x.id));
+    return [...new Set(withPhotos.map(x => yearOf(x.date)))].sort((a, b) => b - a).map(year => ({
+      year, groups: taxReliefGroups(withPhotos, year).map(g => ({ ...g, items: g.items.map(x => ({ entry: x, photos: photos.get(x.id) })) })),
+    }));
+  }
+
+  const PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif' };
+  // A readable file name, such as 2026-03-04_Klinik-Aman_RM85.00.jpg
+  function photoFileName(x, categoryName, photo, index, count) {
+    const merchant = (x.note || categoryName).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'receipt';
+    return `${x.date}_${merchant}_RM${x.amount.toFixed(2)}${count > 1 ? `_${index + 1}` : ''}.${PHOTO_EXT[photo.type] || 'jpg'}`;
+  }
+  // Never use the same name twice in one zip: "a.jpg", "a (2).jpg"…
+  function uniqueName(name, used) {
+    let out = name;
+    for (let n = 2; used.has(out.toLowerCase()); n++) out = name.replace(/(\.\w+)$/, ` (${n})$1`);
+    used.add(out.toLowerCase());
+    return out;
+  }
+
+  // A zip file without compression, since photos are already compressed. files: [{ name, data: Uint8Array }].
+  const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zipParts(files, now = new Date()) {
+    const time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1;
+    const date = (now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate();
+    const record = (size, fields) => {
+      const view = new DataView(new ArrayBuffer(size));
+      let at = 0;
+      for (const [bytes, value] of fields) { if (bytes === 2) view.setUint16(at, value, true); else view.setUint32(at, value, true); at += bytes; }
+      return new Uint8Array(view.buffer);
+    };
+    const parts = [], directory = [];
+    let offset = 0;
+    for (const { name, data } of files) {
+      const nameBytes = new TextEncoder().encode(name), crc = crc32(data);
+      // version, UTF-8 names, no compression, time, date, checksum, sizes, name length, no extra field
+      const shared = [[2, 20], [2, 0x0800], [2, 0], [2, time], [2, date], [4, crc], [4, data.length], [4, data.length], [2, nameBytes.length], [2, 0]];
+      const header = record(30, [[4, 0x04034B50], ...shared]);
+      parts.push(header, nameBytes, data);
+      directory.push(record(46, [[4, 0x02014B50], [2, 20], ...shared, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]]), nameBytes);
+      offset += header.length + nameBytes.length + data.length;
+    }
+    const size = sum(directory, d => d.length);
+    return [...parts, ...directory, record(22, [[4, 0x06054B50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, offset], [2, 0]])];
+  }
+
   // All gold bought, as grams of the goal's purity (10 g of 916 counts as 9.16 g of 999).
   function goalProgress(gold, goal) {
     const have = round(sum(gold, t => t.weight * priceFactor(t.purity)) / priceFactor(goal.purity), 3);
@@ -729,7 +802,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoal: null,
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoal: null, receipts: [],
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
   }
@@ -837,6 +910,13 @@
       .filter(x => x && isISODate(x.date) && Number.isFinite(x.p999) && x.p999 > 0)
       .map(x => ({ id: priceId(x.date), date: x.date, p999: round(x.p999, 4), manual: x.manual === true, updatedAt: Number(x.updatedAt) || 0 })));
 
+    // Receipt photos attached to expenses. Only this record is in the data; the photo itself is a
+    // separate file with the same ID.
+    const expenseIds = new Set(expenses.map(x => x.id));
+    const receipts = (Array.isArray(raw.receipts) ? raw.receipts : [])
+      .filter((x, i, all) => x && /^rcpt-[\w-]{1,60}$/.test(x.id) && expenseIds.has(x.expenseId) && all.findIndex(y => y?.id === x.id) === i)
+      .map(x => ({ id: x.id, expenseId: x.expenseId, type: Object.hasOwn(PHOTO_EXT, x.type) ? x.type : 'image/jpeg', createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0 }));
+
     // Monthly limit per category. The ID comes from the category, so two devices can't add it twice.
     const budgets = [...new Map((Array.isArray(raw.budgets) ? raw.budgets : [])
       .filter(x => x && Number.isFinite(x.limit) && x.limit > 0 && categories.some(c => c.id === x.category))
@@ -871,7 +951,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, receipts, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -888,12 +968,18 @@
       return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
     };
     const tagged = new Map([...a.expenses, ...b.expenses].filter(x => x.taxRelief).map(x => [x.id, stamp(x)]));
+    // A photo whose expense was deleted goes too.
+    const expenses = pick(a.expenses, b.expenses), expenseIds = new Set(expenses.map(x => x.id));
+    const receipts = pick(a.receipts, b.receipts).filter(x => {
+      if (!expenseIds.has(x.expenseId)) deleted[x.id] = Math.max(deleted[x.id] || 0, stamp(x), deleted[x.expenseId] || 0);
+      return expenseIds.has(x.expenseId);
+    });
     return normalize({
-      version: 1, deleted,
+      version: 1, deleted, receipts,
       categories: pick(a.categories, b.categories),
       // A device on an older version drops the tax relief tag without editing the entry, so if both
       // copies are otherwise the same age, keep the tag.
-      expenses: pick(a.expenses, b.expenses).map(x => (!x.taxRelief && tagged.get(x.id) === stamp(x) ? { ...x, taxRelief: true } : x)),
+      expenses: expenses.map(x => (!x.taxRelief && tagged.get(x.id) === stamp(x) ? { ...x, taxRelief: true } : x)),
       gold: pick(a.gold, b.gold),
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
@@ -946,6 +1032,8 @@
     year: new Date().getFullYear(),
     catFilter: null,
     search: { text: '', cat: '', from: '', to: '' },   // Expenses tab search, across all years
+    receiptSearch: { text: '', from: '', to: '' },
+    packYear: null,                 // year chosen for the year-end pack
     lastCategory: null,
   };
 
@@ -956,16 +1044,17 @@
   function render() {
     for (const v of VIEWS) $(`#view-${v}`).hidden = v !== ui.view;
     document.querySelectorAll('.tabbar button').forEach(b => {
-      if (b.dataset.view === (ui.view === 'tax' ? 'expenses' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      if (b.dataset.view === (EXPENSE_VIEWS.includes(ui.view) ? 'expenses' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('#title').textContent = { expenses: 'Expenses', tax: 'Tax relief', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
-    $('#yearSwitch').style.visibility = ui.view === 'data' ? 'hidden' : 'visible';
+    $('#title').textContent = { expenses: 'Expenses', tax: 'Tax relief', receipts: 'Tax receipts', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
+    $('#yearSwitch').style.visibility = ui.view === 'data' || ui.view === 'receipts' ? 'hidden' : 'visible';
     $('#yearLabel').textContent = ui.year;
-    $('#fab').hidden = ui.view === 'data' || ui.view === 'tax';
+    $('#fab').hidden = ui.view === 'data' || EXPENSE_VIEWS.includes(ui.view);
     $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income', split: 'Split' }[ui.view] || 'Expense';
 
     if (ui.view === 'expenses') renderExpenses();
     else if (ui.view === 'tax') renderTax();
+    else if (ui.view === 'receipts') renderReceipts();
     else if (ui.view === 'gold') renderGold();
     else if (ui.view === 'summary') renderSummary();
     else if (ui.view === 'split') renderSplits();
@@ -1076,7 +1165,15 @@
     return `<button type="button" class="row link-row" data-action="tab" data-view="tax">
       <span class="avatar" style="--c:#16a34a" aria-hidden="true">📋</span>
       <span class="row-main"><span class="row-title">Tax relief ${ui.year}</span><span class="row-sub">${n} ${n === 1 ? 'entry' : 'entries'} · tap to see the list</span></span>
-      <span class="row-amt num">${rm(sum(groups, g => g.total))}</span></button>`;
+      <span class="row-amt num">${rm(sum(groups, g => g.total))}</span></button>${receiptsLinkHtml()}`;
+  }
+
+  function receiptsLinkHtml() {
+    const n = sum(receiptGroups(state.expenses, state.receipts).flatMap(y => y.groups).flatMap(g => g.items), i => i.photos.length);
+    return `<button type="button" class="row link-row" data-action="tab" data-view="receipts">
+      <span class="avatar" style="--c:#8b5cf6" aria-hidden="true">📷</span>
+      <span class="row-main"><span class="row-title">Tax receipts</span><span class="row-sub">${n} ${n === 1 ? 'photo' : 'photos'} · year-end pack</span></span>
+      <span class="row-amt" aria-hidden="true">›</span></button>`;
   }
 
   function renderTax() {
@@ -1086,6 +1183,7 @@
       <div class="card hero"><div class="label">Tax relief total for ${ui.year}</div>
         <div class="value num">${rm(sum(groups, g => g.total))}</div><div class="sub">${n} ${n === 1 ? 'entry' : 'entries'}</div></div>
       ${n ? `<button type="button" class="btn primary" style="margin-bottom:6px" data-action="export-tax">Export this list (CSV)</button>
+        <button type="button" class="btn" style="margin:4px 0 6px" data-action="tab" data-view="receipts">📷 Tax receipts</button>
         ${groups.map(g => { const c = catById(g.category); return `<div class="group-head"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="num">${rm(g.total)}</span></div>
           <div class="card list">${g.items.map(expenseRow).join('')}</div>`; }).join('')}
         <p class="note">This adds up what you tagged. It doesn't check the official limits for each type of relief.</p>`
@@ -1150,7 +1248,7 @@
       <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
       <span class="row-main">
         <span class="row-title">${esc(x.note || c.name)}${x.taxRelief ? ' <span class="chip-tag">Tax relief</span>' : ''}</span>
-        <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}</span>
+        <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}${photosOf(x.id).length ? ` · 📷 ${photosOf(x.id).length}` : ''}</span>
       </span>
       <span class="row-amt num">${rm(x.amount)}</span>
     </button>`;
@@ -1272,6 +1370,7 @@
         <p class="note">${signedIn()
           ? 'Your data is saved on this device and synced to your Google Drive. You can still export a backup file at any time.'
           : 'Your data is stored only in this browser on this device. Export a backup regularly so you don\'t lose it if browser data is cleared.'}</p>
+        ${state.receipts.length ? '<p class="note">Receipt photos are not in the backup file. To keep a copy of them, use the year-end pack in Tax receipts.</p>' : ''}
         <button type="button" class="btn primary" data-action="export-json">⬇︎ Export backup (JSON)</button>
         <button type="button" class="btn" data-action="import-json">⬆︎ Restore from backup</button>
         <button type="button" class="btn" data-action="export-csv">Export spreadsheet (CSV)</button>
@@ -1281,7 +1380,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.9<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v2.0<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1840,14 +1939,14 @@
   const sheetForm = $('#sheetForm');
   let submitHandler = null;
 
-  function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput, submitLabel = 'Save' } = {}) {
+  function openSheet(title, bodyHtml, onSubmit, { deleteAction, deleteId, onInput, submitLabel = 'Save', actionsHtml } = {}) {
     sheetForm.innerHTML = `
       ${sheetHeadHtml(title)}
       ${bodyHtml}
       <p class="form-error" id="formError" role="alert" hidden></p>
-      <div class="sheet-actions ${deleteAction ? '' : 'single'}">
-        ${deleteAction ? `<button type="button" class="btn danger" data-action="${deleteAction}" data-id="${esc(deleteId)}">Delete</button>` : ''}
-        <button type="submit" class="btn primary">${submitLabel}</button>
+      <div class="sheet-actions ${deleteAction || actionsHtml ? '' : 'single'}">
+        ${actionsHtml || `${deleteAction ? `<button type="button" class="btn danger" data-action="${deleteAction}" data-id="${esc(deleteId)}">Delete</button>` : ''}
+        <button type="submit" class="btn primary">${submitLabel}</button>`}
       </div>`;
     submitHandler = onSubmit;
     sheetForm.oninput = onInput || null;
@@ -1873,10 +1972,27 @@
     sheet.close();
   });
   sheetForm.addEventListener('click', e => { const el = e.target.closest('[data-sp]'); if (el) onSplitClick(el); });
+  sheetForm.addEventListener('click', e => {
+    const el = e.target.closest('[data-photo]'), f = photoForm;
+    if (!el || !f) return;
+    if (el.dataset.photo === 'camera') $('#photoCamera').click();
+    else if (el.dataset.photo === 'pick') $('#photoPick').click();
+    else if (confirm('Remove this photo?')) {
+      const id = el.dataset.id;
+      if (f.add.includes(id)) { f.add = f.add.filter(v => v !== id); dropPhoto(id); } else f.remove.push(id);
+      drawPhotoForm();
+    }
+  });
+  sheet.addEventListener('cancel', e => { if (e.target === sheet && !mayCloseSheet()) e.preventDefault(); });
+  sheet.addEventListener('close', () => {
+    photoForm?.add.forEach(dropPhoto);   // not saved
+    photoForm = null;
+    if (viewedUrl) { URL.revokeObjectURL(viewedUrl); viewedUrl = null; }
+  });
   sheetForm.addEventListener('keydown', e => {
     if (e.key === 'Enter' && e.target.id === 'spName') { e.preventDefault(); sheetForm.querySelector('[data-sp="add-person"]').click(); }
   });
-  sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });   // tap backdrop to close
+  sheet.addEventListener('click', e => { if (e.target === sheet) closeSheetByHand(); });   // tap backdrop to close
   sheet.addEventListener('close', () => { submitHandler = null; sheetForm.innerHTML = ''; endScan(); });
 
   function defaultDateForYear() {
@@ -1890,6 +2006,9 @@
       amount: prefill?.amount ?? '', category: ui.catFilter || ui.lastCategory || state.categories[0].id,
       date: prefill?.date || defaultDateForYear(), note: prefill?.note || '',
     };
+    // Scanning from inside the form opens it again, so keep photos that were already added.
+    if (existing || !photoForm?.isNew) photoForm = { isNew: !existing, saved: existing ? photosOf(existing.id).map(p => p.id) : [], add: [], remove: [], working: 0 };
+    if (photoForm.add.length) x.taxRelief = true;
     const body = `
       ${scan ? scanNoticeHtml(scan) : existing ? '' : scanButtonHtml()}
       <label class="field big-amount prefix"><span>RM</span>
@@ -1904,12 +2023,14 @@
       </div>
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
       <label class="field"><span class="lbl">Note (optional)</span><input name="note" maxlength="120" placeholder="e.g. Lunch at mamak" value="${esc(x.note)}" autocomplete="off"></label>
-      <label class="sp-check" style="min-height:var(--tap)"><input type="checkbox" name="taxRelief" ${x.taxRelief ? 'checked' : ''}> Counts for tax relief</label>`;
+      <label class="sp-check" style="min-height:var(--tap)"><input type="checkbox" name="taxRelief" ${x.taxRelief ? 'checked' : ''}> Counts for tax relief</label>
+      ${photoFormHtml()}`;
 
     openSheet(existing ? 'Edit expense' : scan ? 'Check scanned expense' : 'New expense', body, fd => {
       const amount = round(parseNum(fd.get('amount')), 2);
       const date = String(fd.get('date') || '');
       const category = String(fd.get('category') || '');
+      if (photoForm.working) return 'The photo is still being prepared. Try again in a moment.';
       if (!(amount > 0)) return 'Enter an amount greater than 0.';
       if (!isISODate(date)) return 'Pick a date.';
       if (!state.categories.some(c => c.id === category)) return 'Pick a category.';
@@ -1919,13 +2040,15 @@
       const now = Date.now();
       const target = existing && state.expenses.find(v => v.id === existing.id);
       if (target) Object.assign(target, { amount, date, category, note, taxRelief, updatedAt: now });
-      else state.expenses.push({ id: existing?.id || uid(), amount, date, category, note, taxRelief, createdAt: existing?.createdAt || now, updatedAt: now });
+      const expenseId = existing?.id || uid();
+      if (!target) state.expenses.push({ id: expenseId, amount, date, category, note, taxRelief, createdAt: existing?.createdAt || now, updatedAt: now });
       ui.lastCategory = category;
+      savePhotoForm(expenseId);
       save();
       ui.year = yearOf(date);
       render();
       toast(existing ? 'Expense updated' : `Saved ${rm(amount)}`);
-    }, existing ? { deleteAction: 'delete-expense', deleteId: existing.id } : {});
+    }, { onInput: e => { if (!e || e.target.name === 'taxRelief') drawPhotoForm(); }, ...(existing ? { deleteAction: 'delete-expense', deleteId: existing.id } : {}) });
 
     // Focus the amount for a new expense, or when a scan couldn't find it (not when it was found:
     // the keyboard would cover the values the user should check).
@@ -2200,6 +2323,395 @@
   }
 
 
+  /* ================= Receipt photos ================= */
+  // Each photo is shrunk and stored on this device first (IndexedDB), then uploaded to the app's
+  // hidden Drive folder as its own file, named by its ID. A failed upload never removes the photo:
+  // it stays here and is tried again on the next sync. Other devices download it from Drive.
+  const PHOTO_MAX = 1600, PHOTO_QUALITY = 0.7, THUMB_MAX = 320, ORIGINAL_MAX_BYTES = 5 * 1024 * 1024;
+  const photosOf = expenseId => state.receipts.filter(p => p.expenseId === expenseId);
+  const photos = {
+    local: new Map(),      // ID → { id, type, thumb, uploaded, draft, savedAt } for photos on this device
+    thumbs: new Map(),     // ID → object URL
+    remote: null,          // ID → Drive file ID, once listed
+    busy: false, again: false, error: '', told: '',
+  };
+
+  const openDb = () => (photos.db ||= new Promise((resolve, reject) => {
+    const req = indexedDB.open('expense-gold-tracker', 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('info', { keyPath: 'id' }); req.result.createObjectStore('full', { keyPath: 'id' }); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  }).catch(err => { photos.db = null; throw err; }));
+  // Run work(infoStore, fullStore) in one transaction, so a photo is stored completely or not at all.
+  async function dbRun(mode, work) {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(['info', 'full'], mode);
+      const req = work(tx.objectStore('info'), tx.objectStore('full'));
+      tx.oncomplete = () => resolve(req?.result);
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Storage failed'));
+    });
+  }
+
+  async function storePhoto(id, blob, thumb, extra) {
+    const info = { id, type: blob.type, thumb: thumb && await thumb.arrayBuffer(), uploaded: false, draft: false, savedAt: Date.now(), ...extra };
+    const data = await blob.arrayBuffer();
+    await dbRun('readwrite', (infos, fulls) => { infos.put(info); fulls.put({ id, data }); });
+    photos.local.set(id, info);
+  }
+  function updateInfo(id, change) {
+    const info = photos.local.get(id);
+    if (!info) return;
+    Object.assign(info, change);
+    dbRun('readwrite', infos => { infos.put(info); }).catch(err => console.error('Could not update photo', err));
+  }
+  function dropPhoto(id) {
+    photos.local.delete(id);
+    if (photos.thumbs.has(id)) { URL.revokeObjectURL(photos.thumbs.get(id)); photos.thumbs.delete(id); }
+    dbRun('readwrite', (infos, fulls) => { infos.delete(id); fulls.delete(id); }).catch(err => console.error('Could not remove photo', err));
+  }
+
+  const photosReady = dbRun('readonly', infos => infos.getAll()).then(list => {
+    list.forEach(info => photos.local.set(info.id, info));
+    // Photos picked in a form that was never saved.
+    list.filter(i => i.draft && !state.receipts.some(p => p.id === i.id) && Date.now() - i.savedAt > 24 * 3600_000).forEach(i => dropPhoto(i.id));
+    if (list.length) render();
+  }).catch(err => console.error('Photo storage is not available', err));
+
+  async function openImage(file, url) {
+    try {
+      return await createImageBitmap(file, { imageOrientation: 'from-image' });
+    } catch {
+      return new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("This browser can't open that image. Try a JPG or PNG photo."));
+        el.src = url || URL.createObjectURL(file);
+      });
+    }
+  }
+
+  function shrink(img, max) {
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);   // JPEG has no transparency
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(new Error('The photo could not be made smaller.'))), 'image/jpeg', PHOTO_QUALITY));
+  }
+
+  // If a photo can't be shrunk, keep the original file as it is.
+  async function addPhoto(file) {
+    const id = `rcpt-${uid()}`;
+    let full, thumb = null;
+    try {
+      const img = await openImage(file);
+      full = await shrink(img, PHOTO_MAX);
+      thumb = await shrink(img, THUMB_MAX);
+      img.close?.();
+    } catch (err) {
+      if (!Object.hasOwn(PHOTO_EXT, file.type) || file.size > ORIGINAL_MAX_BYTES) throw new Error("That photo couldn't be opened. Try a JPG or PNG photo.");
+      console.warn('Keeping the original photo', err);
+      full = file;
+    }
+    try {
+      await storePhoto(id, full, thumb, { draft: true });
+    } catch (err) {
+      throw new Error(err?.name === 'QuotaExceededError' ? 'This phone is out of storage space, so the photo was not saved. Free up some space and try again.'
+        : "This browser can't store photos, so the photo was not saved.");
+    }
+    navigator.storage?.persist?.().catch(() => {});   // ask the browser not to clear it
+    return id;
+  }
+
+  async function photoBlob(id) {
+    await photosReady;
+    const info = photos.local.get(id);
+    if (info) {
+      const full = await dbRun('readonly', (_, fulls) => fulls.get(id));
+      if (full) return new Blob([full.data], { type: info.type });
+    }
+    if (!signedIn() || !hasToken()) throw new Error("This photo isn't on this device. Connect Google Drive in Settings to get it.");
+    if (!photos.remote?.has(id)) photos.remote = await listRemotePhotos();
+    if (!photos.remote.has(id)) throw new Error("This photo hasn't been uploaded yet. Open the app on the phone that took it.");
+    return downloadPhoto(id);
+  }
+
+  function thumbHtml(id) {
+    const info = photos.local.get(id);
+    if (info?.thumb && !photos.thumbs.has(id)) photos.thumbs.set(id, URL.createObjectURL(new Blob([info.thumb], { type: 'image/jpeg' })));
+    return photos.thumbs.has(id) ? `<img src="${photos.thumbs.get(id)}" alt="" loading="lazy" decoding="async">` : info ? '🧾' : '☁️';
+  }
+  const refreshThumb = id => document.querySelectorAll(`[data-thumb="${id}"]`).forEach(el => { el.innerHTML = thumbHtml(id); });
+
+  // ---- Photos in the expense form. Nothing changes on the expense until Save is tapped.
+  let photoForm = null;   // { isNew, saved: [IDs], add: [IDs], remove: [IDs], working }
+  function photoFormHtml() {
+    return `<div class="field" id="photoField" hidden><span class="lbl">Receipt photos</span>
+      <div class="photos" id="photoList"></div>
+      <div class="two" style="margin-top:10px"><button type="button" class="btn" data-photo="camera">📷 Take photo</button><button type="button" class="btn" data-photo="pick">🖼️ Choose</button></div>
+      <p class="field-hint" id="photoHint" role="status"></p></div>`;
+  }
+  function drawPhotoForm() {
+    const f = photoForm, field = $('#photoField');
+    if (!f || !field) return;
+    const ids = [...f.saved.filter(id => !f.remove.includes(id)), ...f.add];
+    field.hidden = !sheetForm.elements.namedItem('taxRelief').checked && !ids.length;
+    $('#photoList').innerHTML = ids.map((id, i) => `<div class="photo"><span class="thumb" data-thumb="${esc(id)}">${thumbHtml(id)}</span>
+      <button type="button" class="x" data-photo="remove" data-id="${esc(id)}" aria-label="Remove photo ${i + 1}">✕</button></div>`).join('');
+    $('#photoHint').textContent = f.working ? 'Preparing photo…' : f.add.length ? 'Tap Save to keep the new photos.' : '';
+  }
+  async function onPhotosPicked(files) {
+    const f = photoForm;
+    if (!f) return;
+    for (const file of files) {
+      f.working++; drawPhotoForm();
+      try {
+        const id = await addPhoto(file);
+        if (photoForm === f) f.add.push(id); else dropPhoto(id);   // the form was closed meanwhile
+      } catch (err) { alert(err.message); }
+      f.working--; drawPhotoForm();
+    }
+  }
+  function savePhotoForm(expenseId) {
+    const f = photoForm, now = Date.now();
+    photoForm = null;
+    f.remove.forEach(removeReceipt);
+    f.add.forEach(id => {
+      state.receipts.push({ id, expenseId, type: photos.local.get(id)?.type || 'image/jpeg', createdAt: now + f.add.indexOf(id), updatedAt: now });
+      updateInfo(id, { draft: false });
+    });
+  }
+  function removeReceipt(id) {
+    state.receipts = state.receipts.filter(p => p.id !== id);
+    tombstone(id);
+    dropPhoto(id);
+  }
+  // Closing the form by hand would lose new photos, so ask first.
+  const mayCloseSheet = () => !photoForm?.add.length || confirm('Close without saving? The new photos will be removed.');
+  const closeSheetByHand = () => { if (mayCloseSheet()) sheet.close(); };
+
+  for (const input of ['#photoCamera', '#photoPick']) {
+    $(input).addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; onPhotosPicked(files); });
+  }
+
+  // ---- Photos in Drive
+  async function listRemotePhotos() {
+    const found = new Map();
+    let page = '';
+    do {
+      const q = encodeURIComponent("name contains 'rcpt-' and trashed=false");
+      const res = await (await api(`${DRIVE_API}?spaces=appDataFolder&q=${q}&fields=nextPageToken,files(id,name)&pageSize=1000${page && `&pageToken=${encodeURIComponent(page)}`}`)).json();
+      (res.files || []).forEach(f => { if (!found.has(f.name)) found.set(f.name, f.id); });
+      page = res.nextPageToken || '';
+    } while (page);
+    return found;
+  }
+  async function uploadPhoto(id) {
+    const blob = await photoBlob(id), boundary = `egt-${uid()}`;
+    const metadata = { name: id, parents: ['appDataFolder'], mimeType: blob.type };
+    const body = new Blob([`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${blob.type}\r\n\r\n`, blob, `\r\n--${boundary}--`]);
+    const res = await api(`${DRIVE_UPLOAD}?uploadType=multipart&fields=id`, {
+      method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body, signal: AbortSignal.timeout(120_000),
+    });
+    const file = res.status === 404 ? null : await res.json();
+    if (!file?.id) throw new Error('Google Drive did not save the photo');
+    return file.id;
+  }
+  async function downloadPhoto(id) {
+    const res = await api(`${DRIVE_API}/${encodeURIComponent(photos.remote.get(id))}?alt=media`, { signal: AbortSignal.timeout(120_000) });
+    if (res.status === 404) { photos.remote.delete(id); throw new Error('This photo is no longer in Google Drive.'); }
+    return new Blob([await res.arrayBuffer()], { type: state.receipts.find(p => p.id === id)?.type || 'image/jpeg' });
+  }
+
+  const waitingPhotos = () => state.receipts.filter(p => photos.local.has(p.id) && !photos.local.get(p.id).uploaded);
+  function photoError(err) {
+    if (/storageQuota|quotaExceeded/i.test(err.reason || '') || /storage quota/i.test(err.message)) return 'Your Google Drive is full. Free up some space in Google Drive, then tap Try again.';
+    if (err.reconnect) return 'Google Drive needs you to sign in again. Go to Settings and tap Reconnect.';
+    if (!err.status) return navigator.onLine ? "Couldn't reach Google Drive. It will try again later." : "You're offline. The photos will upload when you're back online.";
+    return `Google Drive didn't accept the upload (${err.message}).`;
+  }
+
+  // Runs after each data sync. Uploads what's only here, downloads what's only in Drive, and removes
+  // Drive files whose photo was deleted in the app.
+  async function syncPhotos() {
+    await photosReady;
+    if (!signedIn() || !hasToken()) return;
+    if (photos.busy) { photos.again = true; return; }
+    const meta = sync.meta, live = id => state.receipts.some(p => p.id === id), dead = id => state.deleted[id] && !live(id);
+    [...photos.local.keys()].filter(dead).forEach(dropPhoto);
+    const work = !photos.remote || waitingPhotos().length || state.receipts.some(p => !photos.local.has(p.id)) || [...photos.remote.keys()].some(dead);
+    if (!work) return;
+    photos.busy = true;
+    const problems = [];
+    try {
+      const remote = await listRemotePhotos();
+      if (sync.meta !== meta) return;
+      photos.remote = remote;
+      for (const [id, info] of photos.local) if (info.uploaded !== remote.has(id)) updateInfo(id, { uploaded: remote.has(id) });
+      showPhotoStatus();
+      // One bad photo shouldn't hold up the rest, but a full Drive or a lost connection stops them all.
+      const each = async (list, job) => {
+        for (const id of list) {
+          if (sync.meta !== meta) return;
+          try { await job(id); } catch (err) {
+            if (!err.status || err.reconnect || /quota/i.test(`${err.reason} ${err.message}`)) throw err;
+            problems.push(err);
+          }
+        }
+      };
+      await each(waitingPhotos().map(p => p.id), async id => {
+        if (!live(id)) return;
+        remote.set(id, await uploadPhoto(id));
+        updateInfo(id, { uploaded: true });
+        showPhotoStatus();
+      });
+      await each([...remote.keys()].filter(dead), async id => { await api(`${DRIVE_API}/${encodeURIComponent(remote.get(id))}`, { method: 'DELETE' }); remote.delete(id); });
+      await each(state.receipts.filter(p => !photos.local.has(p.id) && remote.has(p.id)).map(p => p.id), async id => {
+        const blob = await downloadPhoto(id);
+        let thumb = null;
+        try { const img = await openImage(blob); thumb = await shrink(img, THUMB_MAX); img.close?.(); } catch { /* shown as an icon */ }
+        if (!live(id)) return;
+        try { await storePhoto(id, blob, thumb, { uploaded: true }); } catch { throw Object.assign(new Error('This phone is out of storage space, so some photos were not copied to it.'), { local: true }); }
+        refreshThumb(id);
+      });
+    } catch (err) { problems.unshift(err); } finally {
+      photos.busy = false;
+      if (sync.meta === meta) {
+        problems.forEach(err => console.error('Photo sync failed', err));
+        photos.error = problems.length ? (problems[0].local ? problems[0].message : photoError(problems[0])) : '';
+        // Say it once, not on every retry. It stays on the Tax receipts screen.
+        if (photos.error && photos.error !== photos.told && waitingPhotos().length) toast(`Photos not uploaded yet. ${photos.error} They are safe on this device.`, true);
+        photos.told = photos.error;
+        showPhotoStatus();
+      }
+      if (photos.again) { photos.again = false; syncPhotos(); }
+    }
+  }
+
+  // ---- Tax receipts screen
+  function photoStatusHtml() {
+    if (!state.receipts.length) return '';
+    const n = waitingPhotos().length, waiting = `${n} ${n === 1 ? 'photo is' : 'photos are'} waiting to upload and safe on this device.`;
+    const retry = '<button type="button" class="btn" data-action="retry-photos">Try again</button>';
+    if (!signedIn()) return '<p class="note">Photos are only on this device. Sign in to Google Drive in Settings to back them up.</p>';
+    if (photos.busy && n) return `<p class="note">Uploading… ${n} to go.</p>`;
+    if (photos.error) return `<p class="note photo-status bad">${esc(photos.error)}</p>${n ? `<p class="note">${waiting}</p>` : ''}${retry}`;
+    if (!hasToken()) return `<p class="note photo-status bad">Google Drive is not connected. Go to Settings and tap Reconnect.</p>${n ? `<p class="note">${waiting}</p>` : ''}`;
+    if (n) return `<p class="note">${waiting}</p>${retry}`;
+    return '<p class="note">✓ Photos are backed up to your Google Drive.</p>';
+  }
+  function showPhotoStatus() { const el = $('#photoStatus'); if (el) { const html = photoStatusHtml(); el.innerHTML = html; el.hidden = !html; } }
+
+  // As on the Expenses tab, the search box is left alone while it's in use.
+  function renderReceipts() {
+    const view = $('#view-receipts');
+    if (!$('#rcSearch')) {
+      view.innerHTML = `<button type="button" class="btn" style="margin-bottom:14px" data-action="tab" data-view="expenses">‹ Back to Expenses</button>
+        <div class="card btn-stack" id="photoStatus"></div><div id="rcPack"></div><div class="search" id="rcSearch"></div><div id="rcBody"></div>`;
+    }
+    const all = receiptGroups(state.expenses, state.receipts), years = all.map(y => y.year), box = $('#rcSearch'), f = ui.receiptSearch;
+    if (!years.includes(ui.packYear)) ui.packYear = years[0] ?? null;
+    if (!photos.packing) $('#rcPack').innerHTML = years.length ? `<div class="section-title"><span>Year-end pack</span></div>
+      <div class="card btn-stack"><p class="note">One zip file with every receipt photo for the year, and a list you can open in Excel.</p>
+        <label class="field" style="margin-top:0"><span class="lbl">Year</span><select id="packYear">${years.map(y => `<option ${y === ui.packYear ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+        <button type="button" class="btn primary large" data-action="year-pack">Year-end pack</button></div>` : '';
+    box.hidden = !years.length;
+    if (!box.contains(document.activeElement) || !box.innerHTML) {
+      const open = box.querySelector('details')?.open || f.from || f.to;
+      box.innerHTML = `<div class="section-title"><span>Receipts</span></div>
+        <div class="field"><input type="search" name="text" placeholder="🔍 Search merchant or amount" aria-label="Search receipts by merchant or amount" value="${esc(f.text)}" autocomplete="off" enterkeyhint="search"></div>
+        <details ${open ? 'open' : ''}><summary>Filter by date</summary><div class="two">
+          <label class="field"><span class="lbl">From</span><input type="date" name="from" value="${esc(f.from)}"></label>
+          <label class="field"><span class="lbl">To</span><input type="date" name="to" value="${esc(f.to)}"></label></div></details>`;
+    }
+    showPhotoStatus();
+    renderReceiptBody();
+  }
+  function renderReceiptBody() {
+    const f = ui.receiptSearch, active = f.text.trim() || f.from || f.to;
+    const found = receiptGroups(state.expenses.filter(x => matchesSearch(x, catById(x.category).name, { ...f, cat: '' })), state.receipts);
+    const bare = state.expenses.filter(x => x.taxRelief && !photosOf(x.id).length).length;
+    $('#rcBody').innerHTML = `
+      ${active ? '<button type="button" class="btn" style="margin-bottom:14px" data-action="clear-receipt-search">Clear search</button>' : ''}
+      ${found.map(y => `<div class="section-title"><span>${y.year}</span></div>${y.groups.map(g => { const c = catById(g.category); return `
+        <div class="group-head"><span>${esc(c.icon)} ${esc(c.name)}</span><span class="num">${rm(g.total)}</span></div>
+        <div class="photos">${g.items.flatMap(({ entry: x, photos: list }) => list.map((p, i) => `
+          <button type="button" class="photo" data-action="view-photo" data-id="${esc(p.id)}"><span class="thumb" data-thumb="${esc(p.id)}">${thumbHtml(p.id)}</span>
+            <span class="cap num"><b>${esc(x.note || c.name)}</b>${esc(dateLabel(x.date))}<br>${rm(x.amount)}${list.length > 1 ? ` · ${i + 1}/${list.length}` : ''}</span></button>`)).join('')}</div>`; }).join('')}`).join('')
+        || (active ? '<div class="card empty"><div class="big">🔍</div>Nothing found. Try fewer words or other dates.</div>'
+          : '<div class="card empty"><div class="big">📷</div>No receipt photos yet.<br>Open an expense, tick <b>Counts for tax relief</b> and add a photo.</div>')}
+      ${bare && !active ? `<p class="note" style="margin-top:16px">${bare} tax relief ${bare === 1 ? 'entry has' : 'entries have'} no photo yet.</p>` : ''}`;
+  }
+
+  let viewedUrl = null;
+  async function openPhotoView(id) {
+    const p = state.receipts.find(v => v.id === id), x = p && state.expenses.find(v => v.id === p.expenseId);
+    if (!x) return;
+    const list = photosOf(x.id), name = photoFileName(x, catById(x.category).name, p, list.indexOf(p), list.length);
+    openSheet(x.note || catById(x.category).name, `
+      <p class="note num" style="margin-bottom:10px">${esc(dateLabel(x.date))} ${yearOf(x.date)} · ${rm(x.amount)} · ${esc(catById(x.category).name)}</p>
+      <div class="photo-full" id="photoFull"><div class="spinner" role="status" aria-label="Loading photo"></div></div>
+      <p class="field-hint">Tap the photo to zoom in or out.</p>`, null, { actionsHtml: `
+        <button type="button" class="btn" data-action="edit-expense" data-id="${esc(x.id)}">Edit</button>
+        <button type="button" class="btn primary" id="photoDownload" disabled>Download</button>` });
+    const box = $('#photoFull'), button = $('#photoDownload');
+    try {
+      const blob = await photoBlob(id);
+      if (!box.isConnected) return;
+      if (viewedUrl) URL.revokeObjectURL(viewedUrl);
+      viewedUrl = URL.createObjectURL(blob);
+      box.innerHTML = `<img src="${viewedUrl}" alt="Receipt photo">`;
+      box.onclick = () => box.classList.toggle('zoom');
+      button.disabled = false;
+      button.onclick = () => download(name, [blob], blob.type);
+    } catch (err) {
+      console.error('Photo could not be opened', err);
+      if (box.isConnected) box.innerHTML = `<p class="note" style="padding:20px">${esc(err.status || err.reconnect ? photoError(err) : err.message)}</p>`;
+    }
+  }
+
+  async function downloadYearPack() {
+    if (photos.packing) return;
+    const year = ui.packYear, button = document.querySelector('[data-action="year-pack"]');
+    const entries = (receiptGroups(state.expenses, state.receipts).find(y => y.year === year)?.groups || []).flatMap(g => g.items)
+      .sort((a, b) => a.entry.date.localeCompare(b.entry.date));
+    const total = sum(entries, e => e.photos.length), used = new Set([`receipts-${year}.csv`]), files = [], missing = [];
+    photos.packing = true; button.disabled = true;
+    try {
+      // One row per receipt. If it has several photos, their names are listed together, so the
+      // amounts still add up.
+      const rows = [['Date', 'Merchant', 'Amount (RM)', 'Category', 'Filename']];
+      let done = 0;
+      for (const { entry: x, photos: list } of entries) {
+        const category = catById(x.category).name, names = [];
+        for (const [i, p] of list.entries()) {
+          button.textContent = `Preparing ${++done} of ${total}…`;
+          const name = uniqueName(photoFileName(x, category, p, i, list.length), used);
+          try {
+            files.push({ name, data: new Uint8Array(await (await photoBlob(p.id)).arrayBuffer()) });
+            names.push(name);
+          } catch (err) { console.error('Photo missing from the pack', err); missing.push(name); names.push(`MISSING: ${name}`); }
+        }
+        rows.push([x.date, x.note, x.amount.toFixed(2), category, names.join('; ')]);
+      }
+      if (missing.length && !confirm(`${missing.length} of ${total} photos couldn't be loaded. Check your internet and Google Drive.\n\nMake the pack without them? They will be marked MISSING in the list.`)) return;
+      files.unshift({ name: `receipts-${year}.csv`, data: new TextEncoder().encode(`\uFEFF${csv(rows)}`) });
+      download(`tax-receipts-${year}.zip`, zipParts(files), 'application/zip');
+      toast('Year-end pack is ready');
+    } catch (err) {
+      console.error('Year-end pack failed', err);
+      alert(`Couldn't make the pack: ${err.message}`);
+    } finally {
+      photos.packing = false;
+      if (ui.view === 'receipts') renderReceipts();
+    }
+  }
+
+
   /* ================= Google Drive sync ================= */
   // Data lives in one file, data.json, in the app's hidden appDataFolder. Every sync reads it,
   // merges it with local data by entry ID, saves the result locally and writes it back.
@@ -2284,7 +2796,7 @@
     try {
       const about = await (await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
       const email = about.user?.emailAddress || 'Google account';
-      if (email !== sync.meta.email) sync.meta = { email };   // another account: forget the old file ID
+      if (email !== sync.meta.email) { sync.meta = { email }; photos.remote = null; }   // another account: forget the old file IDs
       saveMeta();
     } catch (err) {
       setSync(fallback); toast(`Couldn't connect to Google Drive: ${err.message}`); return;
@@ -2328,9 +2840,9 @@
       throw Object.assign(new Error('sign-in expired'), { reconnect: true });
     }
     if (!res.ok && res.status !== 404) {
-      let msg = `error ${res.status}`;
-      try { msg = (await res.json()).error?.message || msg; } catch {}
-      throw new Error(msg);
+      let msg = `error ${res.status}`, reason = '';
+      try { const { error } = await res.json(); msg = error?.message || msg; reason = error?.errors?.[0]?.reason || ''; } catch {}
+      throw Object.assign(new Error(msg), { status: res.status, reason });
     }
     return res;
   }
@@ -2410,6 +2922,7 @@
       saveMeta();
       sync.lastSynced = Date.now();
       setSync('idle');
+      syncPhotos();     // in the background, so photos never hold up the entries
       refreshPrice();   // the proxy address or new purchases may have just arrived
     } catch (err) {
       if (sync.meta !== meta) return;
@@ -2471,17 +2984,7 @@
 
   // Resize big phone photos (faster) and small images (more accurate), applying EXIF rotation.
   async function prepareImage(file) {
-    let img;
-    try {
-      img = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    } catch {
-      img = await new Promise((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("This browser can't open that image. Try a JPG or PNG photo."));
-        el.src = scanState?.url || URL.createObjectURL(file);
-      });
-    }
+    const img = await openImage(file, scanState?.url);
     const w = img.width, h = img.height, longest = Math.max(w, h);
     if (!longest) throw new Error("That image looks empty.");
     const scale = longest > 2400 ? 2400 / longest : longest < 1200 ? 1200 / longest : 1;
@@ -2705,14 +3208,15 @@
   // END parseReceipt
 
   /* ================= Backup ================= */
-  function download(filename, text, type) {
-    const blob = new Blob([text], { type });
+  // content: text, or a list of parts for a photo or zip.
+  function download(filename, content, type) {
+    const blob = new Blob(Array.isArray(content) ? content : [content], { type });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = filename;
     document.body.appendChild(a);
     a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60_000);   // phones can take a while to start a large download
   }
 
   const csvCell = v => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -2720,9 +3224,9 @@
 
   function exportCSV() {
     const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Market 999 price (RM/g)', 'Market price at purity (RM/g)',
-      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief']];
+      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief', 'Receipt photos']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
-      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '']));
+      rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '', photosOf(x.id).length || '']));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
       const saved = priceOn(t.date), c = saved && comparePaid(t, saved.p999);
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
@@ -2778,7 +3282,7 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (next.goldGoal) next.goldGoal.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
@@ -2836,6 +3340,18 @@
         render();
         break;
       case 'export-tax': exportTaxCSV(); break;
+      case 'view-photo': openPhotoView(id); break;
+      case 'year-pack': downloadYearPack(); break;
+      case 'retry-photos':
+        photos.told = '';
+        if (!navigator.onLine) toast("You're offline. Connect to the internet and try again.", true);
+        else { toast('Trying again…'); syncNow(); }
+        break;
+      case 'clear-receipt-search':
+        ui.receiptSearch = { text: '', from: '', to: '' };
+        $('#rcSearch').innerHTML = '';
+        render();
+        break;
       case 'enter-price': openPriceSheet(el.dataset.date); break;
       case 'refresh-price': refreshPrice(true); break;
       case 'add-split': openSplitSheet(); break;
@@ -2873,9 +3389,10 @@
       case 'clear-filter': ui.catFilter = null; render(); break;
       case 'edit-expense': { const x = state.expenses.find(v => v.id === id); if (x) openExpenseSheet(x); break; }
       case 'edit-gold': { const t = state.gold.find(v => v.id === id); if (t) openGoldSheet(t); break; }
-      case 'close-sheet': sheet.close(); break;
+      case 'close-sheet': closeSheetByHand(); break;
       case 'delete-expense':
-        if (confirm('Delete this expense?')) {
+        if (confirm(photosOf(id).length ? `Delete this expense and its ${photosOf(id).length} receipt photo${photosOf(id).length === 1 ? '' : 's'}?` : 'Delete this expense?')) {
+          photosOf(id).forEach(p => removeReceipt(p.id));
           state.expenses = state.expenses.filter(x => x.id !== id);
           tombstone(id); save(); sheet.close(); render(); toast('Expense deleted');
         }
@@ -2910,11 +3427,12 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, gold goal, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, gold goal, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts].forEach(x => { deleted[x.id] = now; });
+          state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
           state.accounts.forEach(a => { if (!defaultAccounts.has(a.id)) deleted[a.id] = now; });
@@ -2966,6 +3484,11 @@
   });
 
   document.addEventListener('input', e => {
+    if (e.target.id === 'packYear') ui.packYear = Number(e.target.value);
+    if (e.target.closest('#rcSearch') && e.target.name in ui.receiptSearch) {
+      ui.receiptSearch[e.target.name] = e.target.value;
+      renderReceiptBody();
+    }
     if (!e.target.closest('#expSearch') || !(e.target.name in ui.search)) return;
     ui.search[e.target.name] = e.target.value;
     renderExpenseBody();
