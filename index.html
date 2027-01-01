@@ -428,6 +428,23 @@
   .link-row { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); margin-bottom: 14px; }
   .budget-field { display: grid; grid-template-columns: 1fr 150px; gap: 12px; align-items: center; margin-top: 10px; font-weight: 600; }
 
+  /* ---------- Trend, recurring bills and reminders ---------- */
+  .amber-text { color: #b45309; font-weight: 700; }
+  @media (prefers-color-scheme: dark) { .amber-text { color: #fbbf24; } }
+  .trend-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 10px 0; }
+  .trend-row + .trend-row { border-top: 1px solid var(--border); }
+  .trend-row > :nth-child(even) { text-align: right; }
+  .trend-row small { font-size: 14px; color: var(--muted); }
+  .trend-row small.amber-text { color: #b45309; }
+  @media (prefers-color-scheme: dark) { .trend-row small.amber-text { color: #fbbf24; } }
+  .due-card { border-color: var(--gold); padding: 14px 16px; }
+  .due-card h2 { font-size: 18px; margin: 0 0 4px; }
+  .due + .due { border-top: 1px solid var(--border); }
+  .due { padding: 10px 0; }
+  .due .line { display: flex; justify-content: space-between; gap: 12px; font-weight: 650; }
+  .due .line span:first-child { min-width: 0; overflow-wrap: anywhere; }
+  .due .btn-row { margin-top: 8px; }
+
   /* ---------- Receipt photos ---------- */
   .photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .photo { min-width: 0; border: 0; padding: 0; background: none; text-align: left; position: relative; }
@@ -646,6 +663,83 @@
   // The built-in address isn't saved as a setting, so a later change to it reaches everyone.
   const customProxy = v => { const url = httpsUrl(v); return url === DEFAULT_PROXY ? '' : url; };
 
+  // Each category's spending in a month against the month before, largest first.
+  function categoryTrend(expenses, ym, prevYm) {
+    const rows = new Map();
+    for (const x of expenses) {
+      const key = x.date.slice(0, 7) === ym ? 'now' : x.date.slice(0, 7) === prevYm ? 'before' : null;
+      if (!key) continue;
+      const row = rows.get(x.category) || { category: x.category, now: 0, before: 0 };
+      row[key] += x.amount;
+      rows.set(x.category, row);
+    }
+    return [...rows.values()].map(t => {
+      const now = round(t.now, 2), before = round(t.before, 2), change = round(now - before, 2);
+      return { category: t.category, now, before, change, percent: before ? change / before * 100 : null };   // null: nothing to compare with
+    }).sort((a, b) => b.now - a.now || b.before - a.before);
+  }
+
+  // Recurring bills. Marking one as paid adds an expense whose ID comes from the bill and month, so
+  // two devices can't pay it twice. Deleting that expense makes the bill due again.
+  const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const shiftYm = (ym, n) => isoDate(new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + n, 1)).slice(0, 7);
+  const billExpenseId = (bill, ym) => `${bill.id}-${ym}`;
+  const billSkipId = (bill, ym) => `skip-${bill.id}-${ym}`;
+  // Day 31 means the last day in shorter months.
+  const billDate = (bill, ym) => `${ym}-${pad(Math.min(bill.day, new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0).getDate()))}`;
+  const plainWords = v => ` ${v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  // 'paid', 'skipped' or '' for a month. An expense typed in by hand counts as paid if it has the
+  // same category and the bill's name in its note. One added by Mark as paid only counts for its own month.
+  function billStatus(bill, ym, expenses, skips) {
+    const name = plainWords(bill.name);
+    if (expenses.some(x => x.id === billExpenseId(bill, ym) || (!x.id.startsWith(`${bill.id}-`) && x.date.slice(0, 7) === ym && x.category === bill.category && plainWords(x.note).includes(name)))) return 'paid';
+    return skips.some(k => k.id === billSkipId(bill, ym)) ? 'skipped' : '';
+  }
+  // Unpaid bills from this month that are overdue or due within 7 days, including the first days of
+  // next month. A bill isn't due for a date before it was added.
+  function dueBills(bills, expenses, skips, today) {
+    const [y, m, d] = today.split('-').map(Number), until = isoDate(new Date(y, m - 1, d + 7)), ym = today.slice(0, 7);
+    return bills.flatMap(bill => [ym, shiftYm(ym, 1)].map(month => ({ bill, ym: month, date: billDate(bill, month) })))
+      .filter(x => x.date <= until && (!x.bill.createdAt || x.date >= isoDate(new Date(x.bill.createdAt))) && !billStatus(x.bill, x.ym, expenses, skips))
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  // More than 30 days since the last backup file, or since the first entry if there never was one.
+  function backupOverdue(s, now) {
+    const added = [...s.expenses, ...s.gold, ...s.income, ...s.balances].map(x => x.createdAt).filter(Boolean);
+    return added.length > 0 && now - Math.max(s.lastBackup, added.reduce((a, b) => Math.min(a, b))) > 30 * 24 * 3600_000;
+  }
+
+  // Keep a list to a fixed number of rows by adding up the smallest ones, so a page never overflows.
+  function foldRows(rows, max) {
+    if (rows.length <= max) return rows;
+    const rest = rows.slice(max - 1);
+    return [...rows.slice(0, max - 1), { label: `${rest.length} more`, value: sum(rest, x => x.value) }];
+  }
+
+  // A one-page A4 PDF holding a single JPEG.
+  function pdfParts(jpeg, width, height) {
+    const enc = new TextEncoder(), parts = [], offsets = [];
+    let at = 0;
+    const add = v => { const bytes = typeof v === 'string' ? enc.encode(v) : v; parts.push(bytes); at += bytes.length; };
+    const object = (body, data) => {
+      offsets.push(at);
+      add(`${offsets.length} 0 obj\n${body}\n`);
+      if (data) { add('stream\n'); add(data); add('\nendstream\n'); }
+      add('endobj\n');
+    };
+    const draw = 'q 595 0 0 842 0 0 cm /Im0 Do Q';
+    add('%PDF-1.4\n');
+    object('<< /Type /Catalog /Pages 2 0 R >>');
+    object('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+    object('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>');
+    object(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg);
+    object(`<< /Length ${draw.length} >>`, enc.encode(draw));
+    const xref = at;
+    add(`xref\n0 6\n0000000000 65535 f \n${offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return parts;
+  }
+
   const budgetId = category => `budget-${category}`;
   // Amber from 80% of the limit, red once it's passed.
   function budgetStatus(spent, limit) {
@@ -803,6 +897,7 @@
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
       accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoal: null, receipts: [],
+      bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
   }
@@ -917,6 +1012,19 @@
       .filter((x, i, all) => x && /^rcpt-[\w-]{1,60}$/.test(x.id) && expenseIds.has(x.expenseId) && all.findIndex(y => y?.id === x.id) === i)
       .map(x => ({ id: x.id, expenseId: x.expenseId, type: Object.hasOwn(PHOTO_EXT, x.type) ? x.type : 'image/jpeg', createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0 }));
 
+    const bills = (Array.isArray(raw.bills) ? raw.bills : [])
+      .filter((x, i, all) => x && typeof x.id === 'string' && x.id && typeof x.name === 'string' && plainWords(x.name).trim() && Number.isFinite(x.amount) && x.amount > 0
+        && Number.isInteger(x.day) && x.day >= 1 && x.day <= 31 && all.findIndex(y => y?.id === x.id) === i)
+      .map(x => ({
+        id: x.id, name: x.name.trim().slice(0, 60), amount: round(x.amount, 2), day: x.day,
+        category: categories.some(c => c.id === x.category) ? x.category : 'other',
+        createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
+      }));
+    const billSkips = [...new Map((Array.isArray(raw.billSkips) ? raw.billSkips : [])
+      .filter(x => x && isMonth(x.month) && bills.some(b => b.id === x.bill))
+      .map(x => { const id = billSkipId({ id: x.bill }, x.month); return [id, { id, bill: x.bill, month: x.month, updatedAt: Number(x.updatedAt) || 0 }]; })).values()];
+    const lastBackup = Number(raw.lastBackup) || 0;
+
     // Monthly limit per category. The ID comes from the category, so two devices can't add it twice.
     const budgets = [...new Map((Array.isArray(raw.budgets) ? raw.budgets : [])
       .filter(x => x && Number.isFinite(x.limit) && x.limit > 0 && categories.some(c => c.id === x.category))
@@ -951,7 +1059,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, receipts, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -987,6 +1095,9 @@
       crypto: pick(a.crypto, b.crypto),
       splits: pick(a.splits, b.splits),
       budgets: pick(a.budgets, b.budgets),
+      bills: pick(a.bills, b.bills),
+      billSkips: pick(a.billSkips, b.billSkips),
+      lastBackup: Math.max(a.lastBackup, b.lastBackup),
       goldGoal: (b.goldGoal?.updatedAt || 0) > (a.goldGoal?.updatedAt || 0) ? b.goldGoal : a.goldGoal,
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
@@ -1073,7 +1184,7 @@
   // The search box is kept while it's being typed in, so a sync in the background can't clear it.
   function renderExpenses() {
     const view = $('#view-expenses');
-    if (!$('#expSearch')) view.innerHTML = '<div class="search" id="expSearch"></div><div id="expBody"></div>';
+    if (!$('#expSearch')) view.innerHTML = '<div id="expDue"></div><div class="search" id="expSearch"></div><div id="expBody"></div>';
     const box = $('#expSearch');
     if (!box.contains(document.activeElement) || !box.innerHTML) {
       const f = ui.search, open = box.querySelector('details')?.open || f.cat || f.from || f.to;
@@ -1093,8 +1204,9 @@
 
   const MAX_RESULTS = 200;
   function renderExpenseBody() {
-    const f = ui.search;
-    if (!f.text.trim() && !f.cat && !f.from && !f.to) { renderExpenseYear(); return; }
+    const f = ui.search, searching = f.text.trim() || f.cat || f.from || f.to;
+    $('#expDue').innerHTML = searching ? '' : dueCardHtml();
+    if (!searching) { renderExpenseYear(); return; }
     const found = state.expenses.filter(x => matchesSearch(x, catById(x.category).name, f)).sort(byNewest);
     $('#expBody').innerHTML = `
       <div class="section-title"><span role="status">${found.length} found in all years · ${rm(sum(found, x => x.amount))}</span></div>
@@ -1158,6 +1270,64 @@
     if (!state.budgets.some(b => b.category === category)) return;
     state.budgets = state.budgets.filter(b => b.category !== category);
     tombstone(budgetId(category));
+  }
+
+  // ---- Recurring bills
+  function dueCardHtml() {
+    const today = todayISO(), due = dueBills(state.bills, state.expenses, state.billSkips, today);
+    if (!due.length) return '';
+    return `<div class="card due-card"><h2>Due this week</h2>${due.map(({ bill, ym, date }) => `
+      <div class="due"><div class="line"><span>${esc(catById(bill.category).icon)} ${esc(bill.name)}</span><span class="num">${rm(bill.amount)}</span></div>
+        <div class="${date < today ? 'amber-text' : 'note'}">${date < today ? `Was due ${esc(dateLabel(date))}` : date === today ? 'Due today' : `Due ${esc(dateLabel(date))}`}</div>
+        <div class="btn-row"><button type="button" class="btn" data-action="skip-bill" data-id="${esc(bill.id)}" data-month="${ym}" aria-label="Skip ${esc(bill.name)}">Skip</button>
+          <button type="button" class="btn primary" data-action="pay-bill" data-id="${esc(bill.id)}" data-month="${ym}" aria-label="Mark ${esc(bill.name)} as paid">Mark as paid</button></div></div>`).join('')}</div>`;
+  }
+
+  function billsHtml() {
+    const ym = todayISO().slice(0, 7);
+    const title = `<div class="section-title"><span>Recurring bills</span>${state.bills.length ? '<button type="button" style="min-height:44px" data-action="add-bill">+ Add bill</button>' : ''}</div>`;
+    if (!state.bills.length) return `${title}<div class="card btn-stack"><p class="note">Add bills you pay every month, such as rent, insurance or service charge. The app reminds you when one is due.</p>
+      <button type="button" class="btn" data-action="add-bill">Add a bill</button></div>`;
+    const label = { paid: '✓ Paid this month', skipped: 'Skipped this month' };
+    return `${title}<div class="card list">${[...state.bills].sort((a, b) => a.day - b.day || a.name.localeCompare(b.name)).map(b => { const c = catById(b.category); return `
+      <button type="button" class="row" data-action="edit-bill" data-id="${esc(b.id)}">
+        <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+        <span class="row-main"><span class="row-title">${esc(b.name)}</span><span class="row-sub">${label[billStatus(b, ym, state.expenses, state.billSkips)] || `Due ${esc(dateLabel(billDate(b, ym)))}`}</span></span>
+        <span class="row-amt num">${rm(b.amount)}</span></button>`; }).join('')}</div>`;
+  }
+
+  function openBillSheet(existing) {
+    const x = existing || { name: '', amount: '', category: 'bills', day: new Date().getDate() }, ym = todayISO().slice(0, 7);
+    const category = state.categories.some(c => c.id === x.category) ? x.category : 'other';
+    const skipped = existing && billStatus(existing, ym, state.expenses, state.billSkips) === 'skipped';
+    openSheet(existing ? 'Edit bill' : 'New recurring bill', `
+      <label class="field"><span class="lbl">Name</span><input name="name" maxlength="60" placeholder="e.g. Rent" value="${esc(x.name)}" autocomplete="off"></label>
+      <label class="field"><span class="lbl">Amount each month</span><span class="prefix" style="display:block"><span>RM</span><input name="amount" inputmode="decimal" placeholder="0.00" value="${amountValue(x.amount)}" autocomplete="off"></span></label>
+      <label class="field"><span class="lbl">Due day of the month</span><select name="day">${Array.from({ length: 31 }, (_, i) =>
+        `<option value="${i + 1}" ${i + 1 === x.day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
+      <p class="field-hint">In shorter months, 29 to 31 means the last day.</p>
+      <label class="field"><span class="lbl">Category</span><select name="category">${state.categories.map(c =>
+        `<option value="${esc(c.id)}" ${c.id === category ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
+      ${skipped ? `<button type="button" class="btn" style="margin-top:14px" data-action="unskip-bill" data-id="${esc(x.id)}" data-month="${ym}">Undo skip for this month</button>` : ''}`, fd => {
+      const name = String(fd.get('name') || '').trim().slice(0, 60), amount = round(parseNum(fd.get('amount')), 2);
+      if (!plainWords(name).trim()) return 'Enter a name.';
+      if (!(amount > 0)) return 'Enter an amount greater than 0.';
+      upsert(state.bills, existing || { id: `bill-${uid()}` }, { name, amount, day: Number(fd.get('day')), category: String(fd.get('category')) });
+      save(); render(); toast(existing ? 'Bill updated' : 'Bill added');
+    }, existing ? { deleteAction: 'delete-bill', deleteId: existing.id } : {});
+    if (!existing) setTimeout(() => sheetForm.elements.namedItem('name')?.focus(), 60);
+  }
+
+  function payBill(bill, ym) {
+    const id = billExpenseId(bill, ym), now = Math.max(Date.now(), (state.deleted[id] || 0) + 1);
+    if (state.expenses.some(x => x.id === id)) return;
+    state.expenses.push({ id, amount: bill.amount, date: todayISO(), category: bill.category, note: bill.name, taxRelief: false, createdAt: now, updatedAt: now });
+    save(); render(); toast(`${bill.name} saved as paid, ${rm(bill.amount)}`);
+  }
+  function skipBill(bill, month) {
+    const id = billSkipId(bill, month);
+    state.billSkips = [...state.billSkips.filter(k => k.id !== id), { id, bill: bill.id, month, updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }];
+    save(); render(); toast(`${bill.name} skipped for ${monthLong(month)}`);
   }
 
   function taxLinkHtml() {
@@ -1226,6 +1396,7 @@
       </div>
       ${scanButtonHtml()}
       ${budgetsHtml()}
+      ${billsHtml()}
       <div class="section-title"><span>Year-end</span></div>
       ${taxLinkHtml()}
       ${yearList.length ? `
@@ -1326,6 +1497,9 @@
   function renderData() {
     const used = new Set(state.expenses.map(x => x.category));
     $('#view-data').innerHTML = `
+      ${backupOverdue(state, Date.now()) ? `<div class="card btn-stack" style="border-color:var(--gold)" role="status">
+        <p class="note large">${state.lastBackup ? "It's been more than 30 days since your last backup." : "You haven't saved a backup file yet."} A copy keeps your entries safe.</p>
+        <button type="button" class="btn primary large" data-action="export-json">Export backup now</button></div>` : ''}
       <div class="section-title"><span>App update</span></div>
       <div class="card btn-stack">
         <p class="note large">Get the newest version of this app. Your entries stay safe.</p>
@@ -1380,7 +1554,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v2.0<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v2.1<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1482,6 +1656,10 @@
         <span class="left">Left over</span><span class="left num ${signCls(s.left)}">${srm(s.left)}</span>
       </div>
 
+      <button type="button" class="btn" style="margin-bottom:6px" data-action="statement">⬇︎ Download statement (PDF)</button>
+
+      ${trendHtml(ym)}
+
       <div class="section-title"><span>${ui.year} by month</span></div>
       <div class="card">
         <div class="seg metric" role="group" aria-label="Chart shows">
@@ -1517,6 +1695,115 @@
       <div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="crypto-value">Update value</button><button type="button" class="btn" data-action="add-crypto">+ Purchase</button></div>
       ${state.cryptoValue?.date && cv != null ? `<p class="note" style="margin:-6px 4px 14px">Value last updated ${esc(dateLabel(state.cryptoValue.date))} ${esc(state.cryptoValue.date.slice(0, 4))}.</p>` : ''}
       ${cryptoYear.length ? `<div class="card list">${cryptoYear.map(cryptoRow).join('')}</div>` : ''}`;
+  }
+
+  function trendHtml(ym) {
+    const prev = shiftYm(ym, -1), rows = categoryTrend(state.expenses, ym, prev);
+    const change = t => (t.change === 0 ? 'No change' : `${srm(t.change)} (${t.percent == null ? 'new' : `${t.change > 0 ? '+' : '−'}${Math.abs(t.percent).toFixed(0)}%`})`);
+    return `<div class="section-title"><span>Spending trend</span></div>
+      <div class="card" style="padding:8px 16px">${rows.map(t => { const c = catById(t.category); return `<div class="trend-row num">
+        <b>${esc(c.icon)} ${esc(c.name)}</b><b>${rm(t.now)}</b>
+        <small>${esc(monthShort(prev))}: ${rm(t.before)}</small><small class="${t.change > 0 ? 'amber-text' : ''}">${t.change > 0 ? '▲ ' : t.change < 0 ? '▼ ' : ''}${change(t)}</small></div>`; }).join('')
+        || `<p class="note" style="padding:10px 0">No expenses in ${esc(monthLong(ym))} or the month before.</p>`}</div>
+      ${rows.length && ym === todayISO().slice(0, 7) ? `<p class="note" style="margin:-4px 4px 14px">${esc(monthLong(ym))} isn't over yet, so its totals will still grow.</p>` : ''}`;
+  }
+
+  /* ================= Monthly statement (PDF) ================= */
+  // Drawn on a canvas and saved as one A4 page, so names in any language come out right.
+  function drawStatement(ym) {
+    const W = 1240, H = 1754, SCALE = 1.5, s = monthSummary(ym), canvas = document.createElement('canvas');
+    canvas.width = W * SCALE; canvas.height = H * SCALE;
+    const g = canvas.getContext('2d');
+    g.scale(SCALE, SCALE);
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    const INK = '#0f172a', GREY = '#64748b', LINE = '#cbd5e1', GOLD = '#b7791f';
+    const text = (value, x, y, { size = 22, weight = 400, color = INK, right = false, max = 1000 } = {}) => {
+      g.font = `${weight} ${size}px -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+      g.fillStyle = color; g.textAlign = right ? 'right' : 'left';
+      let out = String(value);
+      if (g.measureText(out).width > max) { const chars = [...out]; while (chars.length && g.measureText(`${chars.join('')}…`).width > max) chars.pop(); out = `${chars.join('')}…`; }
+      g.fillText(out, x, y);
+    };
+    const rule = (x1, x2, y, color = LINE) => { g.fillStyle = color; g.fillRect(x1, y, x2 - x1, 1.5); };
+    const signed = v => (v < -0.004 ? '−' : '') + rm(Math.abs(v));
+
+    text('Monthly statement', 70, 110, { size: 44, weight: 700 });
+    text(monthLong(ym), 1170, 110, { size: 32, weight: 700, color: GOLD, right: true });
+    text(`Made on ${dateLabel(todayISO())} ${yearOf(todayISO())}`, 70, 148, { size: 20, color: GREY });
+    rule(70, 1170, 172, GOLD);
+    [['Income', s.income], ['Spending', s.spending], ['Saving', s.saving], ['Left over', s.left]].forEach(([label, v], i) => {
+      const x = 70 + i * 280;
+      g.fillStyle = i === 3 ? '#fdf3dc' : '#f3f4f6'; g.fillRect(x, 200, 260, 110);
+      text(label, x + 18, 238, { size: 20, color: GREY });
+      text(signed(v), x + 18, 284, { size: 30, weight: 700, max: 226 });
+    });
+
+    // Lists are folded to a fixed number of rows, so everything fits on one page.
+    const ROW = 34;
+    const column = (x1, x2) => {
+      let y = 370;
+      return {
+        title: (label, heads = []) => { text(label, x1, y, { size: 24, weight: 700 }); heads.forEach(([h, x]) => text(h, x, y, { size: 17, color: GREY, right: true })); rule(x1, x2, y + 12); y += ROW + 10; },
+        row: (label, value, { middle, bold } = {}) => {
+          const weight = bold ? 700 : 400;
+          if (bold) rule(x1, x2, y - 25);
+          text(label, x1, y, { weight, max: middle == null ? 330 : 185 });
+          if (middle != null) text(middle, x2 - 165, y, { color: GREY, right: true, max: 165 });
+          text(value, x2, y, { weight, right: true, max: middle == null ? 190 : 155 });
+          y += ROW;
+        },
+        gap: () => { y += 26; },
+      };
+    };
+    const left = column(70, 600), right = column(640, 1170);
+
+    left.title('Income');
+    const income = state.income.filter(x => x.month === ym).map(x => ({ label: x.name || INCOME_TYPES[x.type].label, value: x.amount })).sort((a, b) => b.value - a.value);
+    foldRows(income, 8).forEach(x => left.row(x.label, rm(x.value)));
+    left.row('Total income', rm(s.income), { bold: true });
+    left.gap();
+    left.title('Spending by category');
+    const spent = new Map();
+    state.expenses.filter(x => inMonth(x.date, ym)).forEach(x => spent.set(x.category, (spent.get(x.category) || 0) + x.amount));
+    const categories = [...spent].map(([id, value]) => ({ label: catById(id).name, value })).sort((a, b) => b.value - a.value);
+    foldRows(categories, 17).forEach(x => left.row(x.label, rm(x.value)));
+    if (s.goldSpending) left.row('Gold (spending)', rm(s.goldSpending));
+    left.row('Total spending', rm(s.spending), { bold: true });
+
+    right.title('Savings by account', [['Balance', 1005], ['Change', 1170]]);
+    const accounts = s.groups.flatMap(t => t.accounts).map(a => ({ label: a.name, value: a.change, middle: a.cur ? signed(a.cur.balance) : '–' }));
+    foldRows(accounts, 15).forEach(x => right.row(x.label, srm(x.value), { middle: x.middle ?? '' }));
+    right.row('Gold (saving)', srm(s.goldSaving));
+    right.row('Crypto', srm(s.crypto));
+    right.row('Total saving', srm(s.saving), { bold: true });
+    right.gap();
+    right.title('Gold');
+    const month = goldSummary(state.gold.filter(t => inMonth(t.date, ym))), all = goldSummary(state.gold.filter(t => t.date.slice(0, 7) <= ym));
+    right.row('Bought this month', grams(month.weight));
+    right.row('Pure gold this month', grams(month.pure));
+    right.row('Spent this month', rm(month.total));
+    right.row('Pure gold to date', grams(all.pure));
+    right.row('Spent to date', rm(all.total), { bold: true });
+
+    rule(70, 1170, 1640, GOLD);
+    text('Left over = income − spending − saving', 70, 1684, { size: 20, color: GREY });
+    text(signed(s.left), 1170, 1690, { size: 32, weight: 700, right: true });
+    return canvas;
+  }
+
+  function openStatementSheet() {
+    openSheet('Download statement', `<p class="note large">A one-page PDF with the month's income, spending, savings and gold.</p>${monthFieldHtml(monthKey(ui.year, ui.month))}`, fd => {
+      const ym = readMonth(fd);
+      try {
+        const canvas = drawStatement(ym);
+        const jpeg = Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.92).split(',')[1]), c => c.charCodeAt(0));
+        download(`statement-${ym}.pdf`, pdfParts(jpeg, canvas.width, canvas.height), 'application/pdf');
+      } catch (err) {
+        console.error('Statement failed', err);
+        return "Couldn't make the statement. Please try again.";
+      }
+      toast('Statement is ready');
+    }, { submitLabel: 'Download' });
   }
 
   /* ================= Gold price ================= */
@@ -3247,6 +3534,7 @@
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
     // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
+    state.bills.forEach(b => rows.push(['Recurring bill', '', catById(b.category).name, `${b.name}: RM ${b.amount.toFixed(2)}, due on day ${b.day} of each month`]));
     if (state.goldGoal?.grams) rows.push(['Gold goal', '', '', `${state.goldGoal.grams} g of ${state.goldGoal.purity}`]);
     // Price history: only the market price columns are filled in, so the amount columns still add up.
     state.prices.forEach(x => rows.push(['Gold price', x.date, x.manual ? 'Typed in' : 'Saved automatically', '', '', '', '', '', '', '', '',
@@ -3282,13 +3570,14 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (next.goldGoal) next.goldGoal.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
         if (!raw.settings) next.settings = state.settings;   // older backups have none
+        next.lastBackup = Math.max(next.lastBackup, state.lastBackup);
         state = next;
       }
       save();
@@ -3328,6 +3617,25 @@
       case 'update-app': updateApp(); break;
       case 'edit-budgets': openBudgetSheet(); break;
       case 'edit-goal': openGoalSheet(); break;
+      case 'statement': openStatementSheet(); break;
+      case 'add-bill': openBillSheet(); break;
+      case 'edit-bill': { const b = state.bills.find(v => v.id === id); if (b) openBillSheet(b); break; }
+      case 'pay-bill': { const b = state.bills.find(v => v.id === id); if (b) payBill(b, el.dataset.month); break; }
+      case 'skip-bill': { const b = state.bills.find(v => v.id === id); if (b) skipBill(b, el.dataset.month); break; }
+      case 'unskip-bill': {
+        const skip = billSkipId({ id }, el.dataset.month);
+        state.billSkips = state.billSkips.filter(k => k.id !== skip);
+        tombstone(skip); save(); sheet.close(); render(); toast('The bill is due again');
+        break;
+      }
+      case 'delete-bill':
+        if (confirm('Delete this recurring bill? Expenses you already logged will stay.')) {
+          state.billSkips.filter(k => k.bill === id).forEach(k => tombstone(k.id));
+          state.billSkips = state.billSkips.filter(k => k.bill !== id);
+          state.bills = state.bills.filter(b => b.id !== id);
+          tombstone(id); save(); sheet.close(); render(); toast('Bill deleted');
+        }
+        break;
       case 'delete-goal':
         if (confirm('Remove your gold goal?')) {
           state.goldGoal = { ...state.goldGoal, grams: null, updatedAt: Date.now() };
@@ -3409,6 +3717,7 @@
         if (!confirm(n ? `Delete “${c.name}”? Its ${n} expense${n === 1 ? '' : 's'} will move to Other.` : `Delete “${c.name}”?`)) break;
         state.expenses.forEach(x => { if (x.category === id) { x.category = 'other'; x.updatedAt = Date.now(); } });
         removeBudget(id);
+        state.bills.forEach(b => { if (b.category === id) { b.category = 'other'; b.updatedAt = Date.now(); } });
         state.categories = state.categories.filter(v => v.id !== id);
         if (ui.search.cat === id) ui.search.cat = '';
         tombstone(id);
@@ -3417,6 +3726,8 @@
         break;
       }
       case 'export-json':
+        state.lastBackup = Date.now();
+        save(); renderIfSettings();
         download(`expense-gold-backup-${todayISO()}.json`, JSON.stringify(state, null, 2), 'application/json');
         break;
       case 'import-json': $('#importFile').click(); break;
@@ -3427,11 +3738,11 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, gold goal, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goal, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
