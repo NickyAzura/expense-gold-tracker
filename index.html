@@ -397,6 +397,7 @@
   .coin-head b { font-size: calc(18px * var(--fs)); overflow-wrap: anywhere; }
   .coin .sum .d { padding-left: 0; }
   .coin .sum > .num { min-width: 0; overflow-wrap: anywhere; }
+  .coin .coin-year { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
   .coin .btn-row { margin-top: 12px; }
   .coin .row { padding: 10px 0; }
   .coin .row .avatar { display: none; }
@@ -882,6 +883,23 @@
     const qty = total(purchases), pricedQty = total(priced), cost = priced.length ? round(sum(priced, x => x.cost), 2) : null;
     const value = price === null ? null : round(qty * price, 2), gain = value === null || cost === null ? null : round(round(pricedQty * price, 2) - cost, 2);
     return { qty, pricedQty, cost, average: cost === null ? null : cost / pricedQty, estimate: priced.some(x => x.estimate), value, gain, percent: gain === null || !cost ? null : gain / cost * 100 };
+  }
+  // One coin in one year. It starts with what was held at the end of the year before.
+  // prices are this coin's saved prices: [{ date, myr }]. change = paid + uncosted + priceChange.
+  function coinYear(purchases, prices, year) {
+    const first = `${year}-01-01`, next = `${year + 1}-01-01`;
+    const before = purchases.filter(x => x.date < first), during = purchases.filter(x => x.date >= first && x.date < next);
+    // The last price saved by the end of a year. Without one, the first price of the next January is close enough.
+    const endPrice = y => {
+      const sorted = [...prices].sort((a, b) => a.date.localeCompare(b.date));
+      return (sorted.filter(p => p.date <= `${y}-12-31`).at(-1) || sorted.find(p => p.date.startsWith(`${y + 1}-01-`)))?.myr ?? null;
+    };
+    const from = endPrice(year - 1), to = endPrice(year);
+    const start = coinSummary(before, from), bought = coinSummary(during, to), end = coinSummary([...before, ...during], to);
+    const paid = bought.cost || 0, missing = end.qty > 0 && (to === null || (start.qty > 0 && from === null));
+    const uncosted = missing ? 0 : round(sum(during.filter(x => x.cost === null), x => x.qty) * to, 2);   // bought without a cost: counted at its value
+    const priceChange = missing ? null : round((end.value || 0) - (start.value || 0) - paid - uncosted, 2);
+    return { start, bought, end, paid, uncosted, missing, priceChange, change: round(paid + uncosted + (priceChange || 0), 2) };
   }
   const isCoinId = v => typeof v === 'string' && /^[\w.-]{1,100}$/.test(v);
   const coinRecId = coin => `coin-${coin}`;
@@ -1963,7 +1981,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.10<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.11<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2057,7 +2075,8 @@
         ${s.groups.map(g => line(`${g.label} change`, g.change, 'd', true)).join('')}
         ${accountHint ? `<span class="hint">${esc(accountHint)}</span>` : ''}
         ${line('Gold (saving)', s.goldSaving)}
-        ${line('Crypto', s.crypto)}
+        ${line('Crypto (bought)', s.crypto)}
+        ${cryptoYearHint()}
         <span class="left">Left over</span><span class="left num ${signCls(s.left)}">${srm(s.left)}</span>
       </div>
 
@@ -2260,6 +2279,49 @@
     if (ui.view === 'summary') render();
   }
 
+  // ---- Carry-over: each year starts with the coins held at the end of the year before
+  const yearIsOver = year => year < Number(todayISO().slice(0, 4));
+  function cryptoYear(year) {
+    const coins = state.coins.map(c => ({ ...c, y: coinYear(coinPurchases(c.coin), state.coinPrices.filter(p => p.coin === c.coin), year) })).filter(c => c.y.end.qty);
+    const older = state.crypto.filter(x => !x.coinId && yearOf(x.date) <= year), known = coins.filter(c => !c.y.missing);
+    // The value of the coins that have a price, or null if coins were held but none has one.
+    const total = list => { const held = list.filter(h => h.qty), priced = held.filter(h => h.value !== null); return held.length && !priced.length ? null : sum(priced, h => h.value); };
+    const olderPaid = sum(older.filter(x => yearOf(x.date) === year), x => x.cost);
+    return {
+      held: coins.length + older.length > 0, older: older.length > 0, missing: coins.filter(c => c.y.missing).map(c => c.symbol),
+      start: total(coins.map(c => c.y.start)), end: total(coins.map(c => c.y.end)),
+      paid: sum(coins, c => c.y.paid) + olderPaid, uncosted: sum(coins, c => c.y.uncosted),
+      priceChange: known.length ? sum(known, c => c.y.priceChange) : null, change: sum(coins, c => c.y.change) + olderPaid,
+    };
+  }
+  function cryptoYearHint() {
+    const y = cryptoYear(ui.year);
+    if (!y.held) return '';
+    return `<span class="hint">Crypto change in ${ui.year}${yearIsOver(ui.year) ? '' : ' so far'}: <b class="${signCls(y.change)}">${srm(y.change)}</b> (bought ${rm(y.paid)}${y.uncosted ? `, added without a cost ${rm(y.uncosted)}` : ''}, price change ${y.priceChange === null ? 'not known' : srm(y.priceChange)}).</span>`;
+  }
+  function cryptoYearHtml() {
+    const year = ui.year, y = cryptoYear(year);
+    if (!y.held) return state.crypto.length ? `<p class="note" style="margin:0 4px 12px">No crypto held in ${year}.</p>` : '';
+    const line = (label, value, cls = 'd') => `<span class="${cls}">${label}</span><span class="${cls} num">${value}</span>`;
+    const signed = v => `<span class="${signCls(v)}">${srm(v)}</span>`;
+    return `<div class="card coin"><div class="coin-head"><b>Crypto in ${year}</b></div><div class="sum">
+        ${line(`Value from ${year - 1}`, y.start === null ? '–' : rm(y.start))}
+        ${line('Bought', rm(y.paid))}
+        ${y.uncosted ? line('Added without a cost', rm(y.uncosted)) : ''}
+        ${line('Price change', y.priceChange === null ? '–' : signed(y.priceChange))}
+        ${line(yearIsOver(year) ? 'Change that year' : 'Change so far', signed(y.change), 'h')}
+        ${line(yearIsOver(year) ? `Value at end of ${year}` : 'Value now', y.end === null ? '–' : rm(y.end), 'h')}</div>
+      ${y.missing.length ? `<p class="note" style="margin-top:8px">The price change leaves out ${esc(y.missing.join(', '))}, because there is no saved price for the start or end of ${year}.</p>` : ''}
+      ${y.older ? '<p class="note" style="margin-top:8px">Older purchases have no quantity, so only what you paid for them is counted here.</p>' : ''}
+      <p class="note" style="margin-top:8px">Your coins carry over like a bank balance: each year starts with what you held at the end of the year before. Only what you paid counts in Saving and Left over. Price changes don't, because no money moved.</p></div>`;
+  }
+  function coinYearHtml(c) {
+    const year = ui.year, { start, bought, end } = coinYear(coinPurchases(c.coin), [], year);
+    const held = h => (!h.qty ? 'None' : `${coinQty(h.qty)}<br>${h.cost === null ? 'Cost not entered' : `${rm(h.cost)}${h.pricedQty < h.qty ? ' (part)' : ''}`}`);
+    const line = (label, h) => `<span class="d">${label}</span><span class="d num">${held(h)}</span>`;
+    return `<div class="sum coin-year">${line(`From ${year - 1}`, start)}${line(`Bought in ${year}`, bought)}${line(yearIsOver(year) ? `Held at end of ${year}` : `Held in ${year} so far`, end)}</div>`;
+  }
+
   function coinHtml(c) {
     const list = coinPurchases(c.coin), p = lastCoinPrice(c.coin), h = coinSummary(list, p?.myr ?? null), failed = coinFetch.failed.has(c.coin), open = ui.coinsOpen.has(c.coin);
     const time = p && new Date(p.updatedAt).toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' });
@@ -2273,6 +2335,7 @@
         ${h.cost === null ? '' : line(h.estimate ? 'Average cost (estimate)' : 'Average cost', coinRm(h.average)) + line(h.estimate ? 'Paid (estimate)' : 'Paid', rm(h.cost))}
         ${line('Current value', h.value === null ? '–' : rm(h.value), 'h')}
         ${line('Gain / loss', h.cost === null ? 'Cost not entered' : h.gain === null ? '–' : gainHtml(h.gain, h.percent), 'h')}</div>
+      ${coinYearHtml(c)}
       ${h.cost !== null && h.pricedQty < h.qty ? `<p class="note" style="margin-top:8px">Average cost and gain / loss cover ${coinQty(h.pricedQty)} ${esc(c.symbol)}. Cost not entered for the rest.</p>` : ''}
       ${status ? `<p class="note" role="status" style="margin-top:8px">${status}</p>` : ''}` : '<p class="note">No purchases yet.</p>'}
       <div class="btn-row">${list.length ? `<button type="button" class="btn" data-action="toggle-coin" data-id="${esc(c.coin)}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${list.length} ${list.length === 1 ? 'purchase' : 'purchases'}</button>`
@@ -2294,6 +2357,7 @@
         <div class="stat"><div class="k">Paid</div><div class="v num">${unpriced === n ? '–' : rm(sum(state.crypto, x => x.cost || 0))}</div><div class="s">${n} ${n === 1 ? 'purchase' : 'purchases'}, all years</div></div>
         <div class="stat"><div class="k">Current value</div><div class="v num">${known.length ? rm(value) : '–'}</div><div class="s num">${gains.length ? gainHtml(gain, cost ? gain / cost * 100 : null) : known.length ? 'Cost not entered' : 'No price yet'}</div></div>
       </div>${known.length && missing.length ? `<p class="note" style="margin:0 4px 12px">Current value and gain don't include ${esc(missing.join(', '))} (no price yet).</p>` : ''}${gains.length && unpriced ? `<p class="note" style="margin:0 4px 12px">The total gain or loss leaves out ${unpriced} ${unpriced === 1 ? 'purchase' : 'purchases'} without a cost.</p>` : ''}` : ''}
+      ${cryptoYearHtml()}
       ${coins.map(coinHtml).join('')}
       ${coins.length || older.length ? `<div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="add-coin">+ Add a coin</button>${n > older.length ? `<button type="button" class="btn" data-action="refresh-coins" ${coinFetch.busy ? 'disabled' : ''}>${coinFetch.busy ? 'Updating…' : 'Refresh prices'}</button>` : ''}</div>` : emptyHtml('🪙', 'Follow any coin you own, such as HBAR, INJ or ETH.', 'add-coin', 'Add your first coin', true)}
       ${older.length ? `<div class="group-head"><span>Older purchases</span><span class="num">${rm(olderCost)}</span></div>

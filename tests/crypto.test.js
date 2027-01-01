@@ -10,7 +10,7 @@ const html = read('index.html');
 const begin = html.indexOf('  /* ================= Constants');
 const end = html.indexOf('  function load()');
 if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
-const { normalize, merge, coinSummary } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, coinSummary };`)();
+const { normalize, merge, coinSummary, coinYear } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, coinSummary, coinYear };`)();
 
 let failed = 0;
 async function t(name, fn) {
@@ -60,6 +60,29 @@ function worker(answers) {
     for (const m of both(priced, skipped)) assert.deepStrictEqual([m.crypto[0].cost, m.crypto[0].estimate], [null, false]);
     for (const m of both(none, normalize({}))) assert.strictEqual(m.crypto.length, 1);   // older versions leave it out
     for (const m of both(priced, normalize({ crypto: [buy({ updatedAt: T + 1 })] }))) assert.strictEqual(m.crypto[0].estimate, true);
+  });
+  const lots = [{ date: '2025-06-01', qty: 10, cost: 100 }, { date: '2026-12-31', qty: 5, cost: 80 }, { date: '2027-01-01', qty: 5, cost: 150 }];
+  const saved = [{ date: '2027-08-01', myr: 30 }, { date: '2025-12-30', myr: 12 }, { date: '2026-12-31', myr: 20 }];
+  await t('each year starts with the holdings from the end of the year before', () => {
+    const years = [2025, 2026, 2027, 2028].map(y => coinYear(lots, saved, y));
+    assert.deepStrictEqual(years.map(y => [y.start.qty, y.end.qty, y.end.cost]), [[0, 10, 100], [10, 15, 180], [15, 20, 330], [20, 20, 330]]);
+    for (let i = 1; i < years.length; i++) assert.deepStrictEqual(years[i].start, years[i - 1].end);
+  });
+  await t('the change is what was bought plus the price change', () => {
+    const [a, b, c, d] = [2025, 2026, 2027, 2028].map(y => coinYear(lots, saved, y));
+    assert.deepStrictEqual([a, b, c, d].map(y => [y.paid, y.priceChange, y.change]), [[100, 20, 120], [80, 100, 180], [150, 150, 300], [0, 0, 0]]);
+    for (const y of [a, b, c, d]) assert.strictEqual(y.change, (y.end.value || 0) - (y.start.value || 0));
+  });
+  await t('a purchase without a cost counts at its value, not as a price change', () => {
+    const y = coinYear([...lots, { date: '2027-02-01', qty: 2, cost: null }], saved, 2027);
+    assert.deepStrictEqual([y.paid, y.uncosted, y.priceChange, y.change], [150, 60, 150, 360]);
+  });
+  await t('without a year-end price, January is used, or else only purchases count', () => {
+    const jan = coinYear(lots, [{ date: '2027-01-02', myr: 20 }], 2027);
+    assert.deepStrictEqual([jan.start.value, jan.missing, jan.priceChange], [300, false, -50]);
+    const late = coinYear(lots, [{ date: '2027-03-02', myr: 20 }], 2027);
+    assert.deepStrictEqual([late.start.value, late.missing, late.priceChange, late.change], [null, true, null, 150]);
+    assert.deepStrictEqual([coinYear(lots, [], 2026).change, coinYear(lots, [], 2026).end.qty], [80, 15]);
   });
   await t('older purchases load without a coin or quantity', () => {
     const s = normalize({ crypto: [{ id: 'o', date: '2026-01-01', cost: 50, coin: 'BTC', updatedAt: T }, buy({ id: 'q', qty: -1 }), buy({ id: 'r', coinId: '../x' })] });
