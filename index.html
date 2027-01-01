@@ -129,6 +129,10 @@
     border: 0; background: none; color: var(--gold); font-weight: 700; text-transform: none;
     letter-spacing: 0; font-size: calc(14px * var(--fs)); min-height: 36px; padding: 0 4px;
   }
+  /* Shown as typed, not in capitals. */
+  .section-title.gold-name { justify-content: flex-start; gap: 2px; margin-bottom: 2px; text-transform: none; letter-spacing: 0; font-size: calc(15px * var(--fs)); }
+  .gold-name span { min-width: 0; overflow-wrap: anywhere; }
+  .gold-name button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; }
   .section-title .fold { min-height: 44px; flex: 1; text-align: left; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
   .section-title .fold span { color: var(--gold); font-size: 1.6em; line-height: 1; vertical-align: -0.12em; }
 
@@ -873,9 +877,10 @@
     return { left, percent, level: left < 0 ? 'red' : percent >= 80 ? 'amber' : '' };
   }
 
-  // ---- Maybank MIGA-i. Purchases and sales are entered; the bank's prices are worked out from the live 999 price.
+  // ---- The digital gold account (Maybank MIGA-i when it was added, so that's its name in the code). The user
+  // can rename it. Purchases and sales are entered; the bank's prices are worked out from the live 999 price.
   // On 2 Jan 2027 Maybank showed buy 505.28 and sell 472.72 per gram while the live price was 480.80.
-  const MIGA_NAME = 'Maybank MIGA-i', MIGA_BUY_ABOVE = 24.48, MIGA_SELL_BELOW = 8.08;
+  const DEFAULT_GOLD_NAME = 'Digital gold', GOLD_NAME_MAX = 40, MIGA_BUY_ABOVE = 24.48, MIGA_SELL_BELOW = 8.08;
   const MIGA_OPENING = 'miga-opening';
   const migaPrices = p999 => ({ buy: round(p999 + MIGA_BUY_ABOVE, 2), sell: Math.max(0, round(p999 - MIGA_SELL_BELOW, 2)) });
   // On the same day, purchases come before sales.
@@ -968,10 +973,10 @@
     if (current && live && !(goldPrice?.date > live.date)) goldPrice = live;
     groups.push({ type: 'gold', count: owned.length, grams: g, price: goldPrice, total: owned.length && goldPrice ? round(g * goldPrice.p999, 2) : null, missing: owned.length && !goldPrice ? ['gold'] : [] });
 
-    // MIGA-i has its own line, at the sell price worked out from the same gold price.
+    // The digital gold account has its own line, at the sell price worked out from the same gold price.
     if (data.migaTrades.length) {
       const m = migaSummary(data.migaTrades.filter(t => t.date <= cutoff), goldPrice ? migaPrices(goldPrice.p999).sell : null);
-      groups.push({ type: 'miga', count: m.grams ? 1 : 0, grams: m.grams, price: goldPrice, total: m.grams ? m.value : null, missing: m.grams && !goldPrice ? [MIGA_NAME] : [] });
+      groups.push({ type: 'miga', name: data.goldAccountName.name, count: m.grams ? 1 : 0, grams: m.grams, price: goldPrice, total: m.grams ? m.value : null, missing: m.grams && !goldPrice ? [data.goldAccountName.name] : [] });
     }
 
     const held = data.crypto.filter(x => x.date <= cutoff), older = held.filter(x => !x.coinId);
@@ -1178,7 +1183,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], migaTrades: [], reliefs: [], marital: [], receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, goldAccountName: { name: DEFAULT_GOLD_NAME, updatedAt: 0 }, splits: [], prices: [], budgets: [], goldGoals: [], migaTrades: [], reliefs: [], marital: [], receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -1388,6 +1393,8 @@
       tradeMap.set(id, { id, type: x.type, date: x.date, grams: round(x.grams, 4), price: round(x.price, 4), total: round(x.total, 2), createdAt: Number(x.createdAt) || 0, updatedAt });
     }
     const migaTrades = [...tradeMap.values()];
+    const gn = raw.goldAccountName, typedName = typeof gn?.name === 'string' ? gn.name.trim().slice(0, GOLD_NAME_MAX).trim() : '';
+    const goldAccountName = typedName ? { name: typedName, updatedAt: Number(gn.updatedAt) || 0 } : base.goldAccountName;
 
     const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
       if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
@@ -1412,7 +1419,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, migaTrades, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, migaTrades, goldAccountName, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1464,6 +1471,7 @@
       marital: pick(a.marital, b.marital),
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
+      goldAccountName: b.goldAccountName.updatedAt > a.goldAccountName.updatedAt ? b.goldAccountName : a.goldAccountName,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
     });
   }
@@ -2083,7 +2091,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.17<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.18<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2217,7 +2225,7 @@
       ${cryptoHtml()}`;
   }
 
-  const ASSET_LABELS = { bank: 'Bank balances', ewallet: 'E-wallet', investment: 'Investments', cash: 'Cash in hand', gold: 'Gold', miga: MIGA_NAME, crypto: 'Crypto' };
+  const ASSET_LABELS = { bank: 'Bank balances', ewallet: 'E-wallet', investment: 'Investments', cash: 'Cash in hand', gold: 'Gold', crypto: 'Crypto' };
   // How a line's value was taken.
   function assetNote(g, a, ym) {
     const today = todayISO(), day = d => (d === today ? 'today' : longDate(d)), late = d => (d > a.cutoff ? ' (first one after the month)' : '');
@@ -2229,9 +2237,9 @@
       return `${from}: ${rm(g.price.p999)}/g. ${held}`;
     }
     if (g.type === 'miga') {
-      if (!g.count) return a.current ? 'No MIGA-i gold now' : 'No MIGA-i gold held by then';
+      if (!g.count) return a.current ? 'No gold in this account now' : 'No gold in this account by then';
       if (!g.price) return `No saved price for this month, so not counted. ${accountGrams(g.grams)}`;
-      return `Indicative Maybank sell price, from the gold price ${g.price.date === today ? 'today' : `saved ${longDate(g.price.date)}${late(g.price.date)}`}: ${rm(migaPrices(g.price.p999).sell)}/g. ${accountGrams(g.grams)}`;
+      return `Indicative sell price, from the gold price ${g.price.date === today ? 'today' : `saved ${longDate(g.price.date)}${late(g.price.date)}`}: ${rm(migaPrices(g.price.p999).sell)}/g. ${accountGrams(g.grams)}`;
     }
     if (g.type === 'crypto') {
       if (!g.count) return a.current ? 'No crypto yet' : 'No crypto held by then';
@@ -2258,7 +2266,7 @@
       <div class="label">${a.current ? 'Total assets now' : `Total assets at the end of ${esc(monthLong(ym))}`}</div>
       <div class="total num">${a.known ? rm(a.total) : '–'}</div>
       ${a.missing.length ? `<p class="note">Doesn't include ${esc(a.missing.join(', '))} (no value yet).</p>` : ''}
-      <div class="sum">${a.groups.map(g => `<span class="h">${ASSET_LABELS[g.type]}</span><span class="h num">${g.total === null ? '–' : rm(g.total)}</span>
+      <div class="sum">${a.groups.map(g => `<span class="h">${esc(g.name || ASSET_LABELS[g.type])}</span><span class="h num">${g.total === null ? '–' : rm(g.total)}</span>
         <span class="hint">${esc(assetNote(g, a, ym))}</span>`).join('')}</div></div>`;
   }
 
@@ -2718,16 +2726,18 @@
       </div>`;
   }
 
-  // ---- Maybank MIGA-i, laid out like the bank's own screen
+  // ---- Digital gold account, laid out like Maybank's MIGA-i screen
+  const goldName = () => state.goldAccountName.name;
   const accountGrams = n => `${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} g`;
   const migaNow = () => (price.latest ? migaPrices(per999(price.latest)) : null);
   function migaHtml() {
     const now = migaNow(), p = price.latest, trades = [...state.migaTrades].sort(byTradeDate).reverse(), m = migaSummary(trades, now ? now.sell : null);
     const line = (label, value) => `<span>${label}</span><b class="num">${value}</b>`, perGram = v => (v == null ? '–' : `${rm(v)}/g`);
     const when = p && (p.at ? new Date(p.at).toLocaleString('en-MY', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : longDate(p.day));
-    return `<div class="section-title"><span>${MIGA_NAME}</span></div>
+    return `<div class="section-title gold-name"><span>${esc(goldName())}</span><button type="button" data-action="rename-gold" aria-label="Rename ${esc(goldName())}" title="Rename">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button></div>
       <div id="migaCard">
-      <div class="card hero miga"><div class="label">Maybank Islamic Gold Account-i</div>
+      <div class="card hero miga"><div class="label">${esc(goldName())}</div>
         <div class="value num">${m.value === null ? '–' : rm(m.value)}</div><div class="sub">Current gold value</div></div>
       <div class="stats" style="margin-bottom:8px">
         <div class="stat"><div class="k">Buy</div><div class="v num">${perGram(now?.buy)}</div></div>
@@ -2743,11 +2753,23 @@
         ${m.sold ? '<p class="note" style="margin-top:10px">Total purchased still includes gold you have sold, so after a sale the average price and paper loss look higher than they are.</p>' : ''}
         <div class="btn-row"><button type="button" class="btn primary" data-action="miga-buy">Buy</button><button type="button" class="btn" data-action="miga-sell" ${m.grams ? '' : 'disabled'}>Sell</button></div>
       </div></div>
-      <div class="group-head"><span>${m.sold ? 'MIGA purchases and sales' : 'MIGA purchases'}</span></div>
+      <div class="group-head"><span>${esc(goldName())} ${m.sold ? 'purchases and sales' : 'purchases'}</span></div>
       ${trades.length ? `<div class="card list">${trades.map(t => `<button type="button" class="row" data-action="edit-miga" data-id="${esc(t.id)}">
         <span class="row-main"><span class="row-title num">${t.type === 'sell' ? '−' : ''}${accountGrams(t.grams)}${t.type === 'sell' ? ' <span class="chip-tag">Sold</span>' : t.id === MIGA_OPENING ? ' <span class="chip-tag">Starting balance</span>' : ''}</span>
           <span class="row-sub num">${esc(longDate(t.date))} · ${rm(t.price)}/g</span></span>
-        <span class="row-amt num">${rm(t.total)}</span></button>`).join('')}</div>` : '<p class="note" style="margin:0 6px 14px">No MIGA purchases yet. Tap Buy to record one.</p>'}`;
+        <span class="row-amt num">${rm(t.total)}</span></button>`).join('')}</div>` : '<p class="note" style="margin:0 6px 14px">No purchases yet. Tap Buy to record one.</p>'}`;
+  }
+
+  function openGoldNameSheet() {
+    openSheet('Rename gold account', `
+      <label class="field"><span class="lbl">Name</span><input name="goldName" maxlength="${GOLD_NAME_MAX}" autocomplete="off" placeholder="${DEFAULT_GOLD_NAME}" value="${esc(goldName())}"></label>
+      <p class="field-hint">For example Maybank MIGA-i or Public Gold. Leave it empty to use “${DEFAULT_GOLD_NAME}”.</p>`, fd => {
+      const name = String(fd.get('goldName') || '').trim().slice(0, GOLD_NAME_MAX).trim() || DEFAULT_GOLD_NAME;
+      if (name === goldName()) return;
+      state.goldAccountName = { name, updatedAt: Math.max(Date.now(), state.goldAccountName.updatedAt + 1) };
+      save(); render(); saved(name);
+    });
+    setTimeout(() => sheetForm.elements.namedItem('goldName')?.select(), 60);
   }
 
   // Records a purchase or sale that was made with the bank. Nothing is bought or sold here.
@@ -2761,7 +2783,7 @@
       const grams = round(parseNum(fd.get('grams')), 4), typed = round(parseNum(fd.get('price')), 4), paid = buying ? round(parseNum(fd.get('total')), 2) : NaN;
       return { grams, price: typed > 0 ? typed : paid > 0 && grams > 0 ? round(paid / grams, 4) : NaN, total: paid > 0 ? paid : round(grams * typed, 2) };
     };
-    openSheet(`${existing ? 'Edit' : 'Record a'} MIGA ${buying ? 'purchase' : 'sale'}`, `
+    openSheet(`${existing ? 'Edit' : 'Record a'} ${buying ? 'purchase' : 'sale'} · ${goldName()}`, `
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" max="${todayISO()}" value="${esc(existing?.date || todayISO())}"></label>
       ${field('grams', 'Grams', 'g', existing?.grams)}
       ${field('price', 'Price per gram', 'RM', existing?.price)}
@@ -4436,10 +4458,10 @@
     if (state.cryptoValue?.value != null && state.crypto.some(x => !x.coinId))
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', 'Older purchases', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
     const miga = [...state.migaTrades].sort(byTradeDate), migaNowPrice = migaNow();
-    miga.forEach(t => rows.push([t.type === 'buy' ? 'MIGA-i purchase' : 'MIGA-i sale', t.date, MIGA_NAME, t.id === MIGA_OPENING ? 'Starting balance' : '', t.total.toFixed(2), '', t.total.toFixed(2), t.grams, '', '', '', '', '', '', t.price.toFixed(2)]));
+    miga.forEach(t => rows.push([t.type === 'buy' ? 'Gold account purchase' : 'Gold account sale', t.date, goldName(), t.id === MIGA_OPENING ? 'Starting balance' : '', t.total.toFixed(2), '', t.total.toFixed(2), t.grams, '', '', '', '', '', '', t.price.toFixed(2)]));
     if (miga.length && migaNowPrice) {
       const m = migaSummary(miga, migaNowPrice.sell);
-      rows.push(['MIGA-i current value', price.latest.day, MIGA_NAME, `Indicative sell price RM ${migaNowPrice.sell.toFixed(2)}/g`, m.value.toFixed(2), '', m.value.toFixed(2), m.grams]);
+      rows.push(['Gold account current value', price.latest.day, goldName(), `Indicative sell price RM ${migaNowPrice.sell.toFixed(2)}/g`, m.value.toFixed(2), '', m.value.toFixed(2), m.grams]);
     }
     // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
@@ -4495,11 +4517,13 @@
         [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.migaTrades, ...next.marital,
           ...next.reliefs].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
+        if (raw.goldAccountName) next.goldAccountName.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
         if (!raw.settings) next.settings = state.settings;   // older backups have none
         if (!Array.isArray(raw.reliefs) && !Array.isArray(raw.taxYears)) Object.assign(next, { reliefs: state.reliefs, marital: state.marital });
+        if (!raw.goldAccountName) next.goldAccountName = state.goldAccountName;
         if (!Array.isArray(raw.migaTrades) && !Array.isArray(raw.goldAccounts)) next.migaTrades = state.migaTrades;
         next.lastBackup = Math.max(next.lastBackup, state.lastBackup);
         state = next;
@@ -4594,6 +4618,7 @@
           tombstone(id); save(); sheet.close(); render(); toast('Gold goal removed');
         }
         break;
+      case 'rename-gold': openGoldNameSheet(); break;
       case 'miga-buy': openMigaSheet('buy'); break;
       case 'miga-sell': openMigaSheet('sell'); break;
       case 'edit-miga': { const t = state.migaTrades.find(v => v.id === id); if (t) openMigaSheet(t.type, t); break; }
@@ -4601,9 +4626,9 @@
         const t = state.migaTrades.find(v => v.id === id), rest = state.migaTrades.filter(v => v.id !== id);
         if (!t) break;
         if (t.type === 'buy' && migaOversold(rest)) { toast('You sold some of this gold. Delete that sale first.', true); break; }
-        if (confirm(`Delete this MIGA ${t.type === 'buy' ? 'purchase' : 'sale'} of ${accountGrams(t.grams)}?`)) {
+        if (confirm(`Delete this ${goldName()} ${t.type === 'buy' ? 'purchase' : 'sale'} of ${accountGrams(t.grams)}?`)) {
           state.migaTrades = rest;
-          tombstone(id); save(); sheet.close(); render(); toast(`MIGA ${t.type === 'buy' ? 'purchase' : 'sale'} deleted`);
+          tombstone(id); save(); sheet.close(); render(); toast(`${t.type === 'buy' ? 'Purchase' : 'Sale'} deleted`);
         }
         break;
       }
@@ -4724,7 +4749,7 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, Maybank MIGA-i purchases and sales, tax caps you changed, children, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, ${goldName()} purchases and sales, tax caps you changed, children, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
@@ -4738,6 +4763,7 @@
           state = { ...defaultState(), settings };   // percentages and the proxy address stay
           ui.splitDraft = null;
           state.deleted = deleted;
+          state.goldAccountName = { name: DEFAULT_GOLD_NAME, updatedAt: now };
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
           [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
           save(); ui.catFilter = null; render(); toast('All data deleted');

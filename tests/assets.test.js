@@ -59,13 +59,14 @@ t('older crypto purchases use the value entered by hand', () => {
   assert.strictEqual(at({ accounts: [], crypto: [old('a', '2026-10-01')], cryptoValue }, '2026-12').total, 80);
   assert.deepStrictEqual(at({ accounts: [], crypto: [old('a', '2026-10-01'), old('b', '2027-01-01')], cryptoValue }, '2026-12').missing, ['older purchases']);
 });
-t('MIGA-i is its own line, with the grams and indicative price of each month', () => {
+t('the digital gold account is its own line, with the grams and indicative price of each month', () => {
   const trade = (id, type, date, grams) => ({ id, type, date, grams, price: 500, total: 500, updatedAt: 10 });
   const s = normalize({ accounts: [], prices: [{ date: '2026-12-31', p999: 508.08 }, { date: '2027-01-31', p999: 608.08 }], migaTrades: [trade('a', 'buy', '2026-12-10', 2), trade('b', 'buy', '2027-01-10', 2), trade('c', 'sell', '2027-02-10', 1)] });
   const line = (ym, live) => group(assetsAt(s, ym, '2027-02-20', live), 'miga');
   assert.deepStrictEqual(['2026-11', '2026-12', '2027-01', '2027-02'].map(ym => line(ym, { date: '2027-02-20', p999: 708.08 }).total), [null, 1000, 2400, 2100]);
   assert.strictEqual(assetsAt(s, '2027-01', '2027-02-20').total, 2400);
-  assert.deepStrictEqual(assetsAt(normalize({ accounts: [], migaTrades: [trade('a', 'buy', '2026-12-10', 2)] }), '2026-12', today).missing, ['Maybank MIGA-i']);
+  assert.deepStrictEqual(assetsAt(normalize({ accounts: [], migaTrades: [trade('a', 'buy', '2026-12-10', 2)] }), '2026-12', today).missing, ['Digital gold']);
+  assert.strictEqual(group(assetsAt(normalize({ migaTrades: [trade('a', 'buy', '2026-12-10', 2)], goldAccountName: { name: 'Public Gold', updatedAt: 5 } }), '2026-12', today), 'miga').name, 'Public Gold');
   assert.strictEqual(group(at({}, '2027-01'), 'miga'), undefined);
 });
 t('two synced devices get the same total', () => {

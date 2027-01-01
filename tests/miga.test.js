@@ -64,5 +64,16 @@ t('the account typed in before becomes one starting balance', () => {
   assert.deepStrictEqual(normalize({ goldAccounts: [old()], deleted: { 'goldacc-miga-i': 10 } }).migaTrades, []);
 });
 
+const named = (name, updatedAt) => normalize({ goldAccountName: { name, updatedAt } });
+t('the account name starts as Digital gold, and an empty or invalid one is ignored', () => {
+  for (const raw of [{}, { goldAccountName: null }, { goldAccountName: { name: '  ', updatedAt: 9 } }, { goldAccountName: { name: 5 } }]) assert.deepStrictEqual(normalize(raw).goldAccountName, { name: 'Digital gold', updatedAt: 0 });
+  assert.strictEqual(named(` ${'x'.repeat(60)}`, 1).goldAccountName.name, 'x'.repeat(40));
+});
+t('the newest name syncs, and an older version without one does not reset it', () => {
+  for (const m of both(named('Public Gold', 5), named('Maybank MIGA-i', 8))) assert.deepStrictEqual(m.goldAccountName, { name: 'Maybank MIGA-i', updatedAt: 8 });
+  for (const m of both(named('Public Gold', 5), normalize({}))) assert.strictEqual(m.goldAccountName.name, 'Public Gold');
+  for (const m of both(named('Public Gold', 5), named('Digital gold', 9))) assert.strictEqual(m.goldAccountName.name, 'Digital gold');
+});
+
 console.log(failed ? `\n${failed} failed` : '\nAll passed');
 process.exitCode = failed ? 1 : 0;
