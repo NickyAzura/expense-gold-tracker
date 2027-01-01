@@ -125,6 +125,8 @@
     border: 0; background: none; color: var(--gold); font-weight: 700; text-transform: none;
     letter-spacing: 0; font-size: calc(14px * var(--fs)); min-height: 36px; padding: 0 4px;
   }
+  .section-title .fold { min-height: 44px; flex: 1; text-align: left; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
+  .section-title .fold span { color: var(--gold); font-size: 1.6em; line-height: 1; vertical-align: -0.12em; }
 
   .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
@@ -1482,6 +1484,7 @@
     }
   }
 
+  const TREND_KEY = 'expense-gold-tracker/trend-open';
   const GOAL_PERIOD_KEY = 'expense-gold-tracker/goal-period';
   const TAX_OPEN_KEY = 'expense-gold-tracker/tax-open';
   const MONTHS_OPEN_KEY = 'expense-gold-tracker/months-open';
@@ -1496,6 +1499,7 @@
     receiptSearch: { text: '', from: '', to: '' },
     packYear: null,                 // year chosen for the year-end pack
     lastCategory: null,
+    trendOpen: readJSON(localStorage, TREND_KEY) === true,   // Spending trend on the Summary tab, kept on this device
     goalPeriod: readJSON(localStorage, GOAL_PERIOD_KEY) === 'month' ? 'month' : 'year',   // which gold goal is shown, kept on this device
     monthsOpen: { ...readJSON(localStorage, MONTHS_OPEN_KEY) },   // expense months opened or closed by hand, kept on this device
     taxOpen: { ...readJSON(localStorage, TAX_OPEN_KEY) },   // same for the tax relief groups and the months inside them
@@ -2062,7 +2066,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.15<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.16<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2242,12 +2246,12 @@
   function trendHtml(ym) {
     const prev = shiftYm(ym, -1), rows = categoryTrend(state.expenses, ym, prev);
     const change = t => (t.change === 0 ? 'No change' : `${srm(t.change)} (${t.percent == null ? 'new' : `${t.change > 0 ? '+' : '−'}${Math.abs(t.percent).toFixed(0)}%`})`);
-    return `<div class="section-title"><span>Spending trend</span></div>
-      <div class="card" style="padding:8px 16px">${rows.map(t => { const c = catById(t.category); return `<div class="trend-row num">
+    return `<div class="section-title"><button type="button" class="fold" data-action="toggle-trend" aria-expanded="${ui.trendOpen}" aria-controls="trendBody">Spending trend <span aria-hidden="true">${ui.trendOpen ? '▾' : '▸'}</span></button></div>
+      <div id="trendBody" ${ui.trendOpen ? '' : 'hidden'}><div class="card" style="padding:8px 16px">${rows.map(t => { const c = catById(t.category); return `<div class="trend-row num">
         <b>${esc(c.icon)} ${esc(c.name)}</b><b>${rm(t.now)}</b>
         <small>${esc(monthShort(prev))}: ${rm(t.before)}</small><small class="${t.change > 0 ? 'amber-text' : ''}">${t.change > 0 ? '▲ ' : t.change < 0 ? '▼ ' : ''}${change(t)}</small></div>`; }).join('')
         || `<p class="note" style="padding:10px 0">No expenses in ${esc(monthLong(ym))} or the month before.</p><button type="button" class="btn" style="margin-bottom:8px" data-action="manual-expense">Add an expense</button>`}</div>
-      ${rows.length && ym === todayISO().slice(0, 7) ? `<p class="note" style="margin:-4px 4px 14px">${esc(monthLong(ym))} isn't over yet, so its totals will still grow.</p>` : ''}`;
+      ${rows.length && ym === todayISO().slice(0, 7) ? `<p class="note" style="margin:-4px 4px 14px">${esc(monthLong(ym))} isn't over yet, so its totals will still grow.</p>` : ''}</div>`;
   }
 
   /* ================= Monthly statement (PDF) ================= */
@@ -4652,6 +4656,13 @@
         break;
       }
       case 'filter-cat': ui.catFilter = ui.catFilter === id ? null : id; render(); break;
+      case 'toggle-trend':
+        ui.trendOpen = !ui.trendOpen;
+        try { localStorage.setItem(TREND_KEY, JSON.stringify(ui.trendOpen)); } catch { /* lasts until the app closes */ }
+        el.setAttribute('aria-expanded', ui.trendOpen);
+        el.querySelector('span').textContent = ui.trendOpen ? '▾' : '▸';
+        $('#trendBody').hidden = !ui.trendOpen;
+        break;
       case 'toggle-month': setMonthsOpen([el], el.getAttribute('aria-expanded') !== 'true'); break;
       case 'expand-months': setMonthsOpen(document.querySelectorAll('#expBody .month-head'), true); break;
       case 'collapse-months': setMonthsOpen(document.querySelectorAll('#expBody .month-head'), false); break;
