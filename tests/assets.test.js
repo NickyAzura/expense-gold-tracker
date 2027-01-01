@@ -59,6 +59,16 @@ t('older crypto purchases use the value entered by hand', () => {
   assert.strictEqual(at({ accounts: [], crypto: [old('a', '2026-10-01')], cryptoValue }, '2026-12').total, 80);
   assert.deepStrictEqual(at({ accounts: [], crypto: [old('a', '2026-10-01'), old('b', '2027-01-01')], cryptoValue }, '2026-12').missing, ['older purchases']);
 });
+t('a bank gold account is its own line at the bank price, next to gold purchases', () => {
+  const raw = { accounts: [], gold: [gold('2026-11-01', 1, '999')], prices: [{ date: '2026-11-01', p999: 500 }],
+    goldAccounts: [{ account: 'miga-i', grams: 2, buy: 420, sell: 400, paid: 700, at: '2027-01-02T09:30', updatedAt: 10 }] };
+  const jan = at(raw, '2027-01');
+  assert.deepStrictEqual([group(jan, 'gold').total, group(jan, 'goldAccount').total, jan.total], [500, 800, 1300]);
+  assert.strictEqual(at(raw, '2026-12').total, 1300);   // the first price after the month
+  const nov = at(raw, '2026-11');
+  assert.deepStrictEqual([nov.total, nov.missing], [500, ['Maybank MIGA-i']]);
+  assert.strictEqual(group(at({}, '2027-01'), 'goldAccount'), undefined);
+});
 t('two synced devices get the same total', () => {
   const a = normalize({ balances: [bal('rhb', '2026-12', 100)] }), b = normalize({ balances: [bal('cash', '2026-12', 5)] });
   for (const m of [merge(a, b), merge(b, a)]) assert.strictEqual(assetsAt(m, '2026-12', today).total, 105);

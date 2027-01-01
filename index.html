@@ -941,6 +941,12 @@
     if (current && live && !(goldPrice?.date > live.date)) goldPrice = live;
     groups.push({ type: 'gold', count: owned.length, grams: g, price: goldPrice, total: owned.length && goldPrice ? round(g * goldPrice.p999, 2) : null, missing: owned.length && !goldPrice ? ['gold'] : [] });
 
+    // Gold held with a bank has its own line, at the bank's price. Only its latest price is kept.
+    for (const x of data.goldAccounts) {
+      const p = valueAt([{ date: x.at.slice(0, 10) }], ym, cutoff);
+      groups.push({ type: 'goldAccount', name: GOLD_ACCOUNTS[x.account], count: 1, grams: x.grams, sell: x.sell, date: p?.date, total: p ? goldAccountSummary(x).value : null, missing: p ? [] : [GOLD_ACCOUNTS[x.account]] });
+    }
+
     const held = data.crypto.filter(x => x.date <= cutoff), older = held.filter(x => !x.coinId);
     const parts = [...new Set(held.filter(x => x.coinId).map(x => x.coinId))].map(coin => {
       const list = held.filter(x => x.coinId === coin), p = valueAt(data.coinPrices.filter(x => x.coin === coin), ym, cutoff);
@@ -2048,7 +2054,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.13<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.14<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2193,6 +2199,9 @@
       const from = a.current && g.price.date === today ? "Today's price" : `${a.current ? 'Latest' : 'Last'} saved price, ${day(g.price.date)}${late(g.price.date)}`;
       return `${from}: ${rm(g.price.p999)}/g. ${held}`;
     }
+    if (g.type === 'goldAccount') {
+      return g.date ? `Maybank sell price you entered, ${day(g.date)}${late(g.date)}: ${rm(g.sell)}/g. ${accountGrams(g.grams)}` : 'No Maybank price saved for this month, so not counted.';
+    }
     if (g.type === 'crypto') {
       if (!g.count) return a.current ? 'No crypto yet' : 'No crypto held by then';
       const priced = g.parts.filter(x => !x.byHand), hand = g.parts.find(x => x.byHand), dates = [...new Set(priced.map(x => x.date))].sort();
@@ -2218,7 +2227,7 @@
       <div class="label">${a.current ? 'Total assets now' : `Total assets at the end of ${esc(monthLong(ym))}`}</div>
       <div class="total num">${a.known ? rm(a.total) : '–'}</div>
       ${a.missing.length ? `<p class="note">Doesn't include ${esc(a.missing.join(', '))} (no value yet).</p>` : ''}
-      <div class="sum">${a.groups.map(g => `<span class="h">${ASSET_LABELS[g.type]}</span><span class="h num">${g.total === null ? '–' : rm(g.total)}</span>
+      <div class="sum">${a.groups.map(g => `<span class="h">${esc(g.name || ASSET_LABELS[g.type])}</span><span class="h num">${g.total === null ? '–' : rm(g.total)}</span>
         <span class="hint">${esc(assetNote(g, a, ym))}</span>`).join('')}</div></div>`;
   }
 
@@ -2703,7 +2712,7 @@
         ${line('Maybank buy price', `${rm(x.buy)}/g`)}
         ${line('Buy–sell spread', `${rm(s.spread)}/g`)}
         ${live === null ? '' : line('Maybank sell vs live', `${srm(s.liveDiff)}/g`) + line('Value at live price', rm(s.liveValue))}</div>
-        <p class="note" style="margin-top:10px">Current value uses the Maybank sell price you entered. The live price is the world market price, so it differs from Maybank's.</p></div>`;
+        <p class="note" style="margin-top:10px">Current value uses the Maybank sell price you entered. The live price is the world market price, so it differs from Maybank's. This account is counted in Total assets, so don't add the same grams as gold purchases.</p></div>`;
   }
   function openMigaSheet() {
     const x = migaRecord(), num = v => (v == null ? '' : esc(numText(v)));
