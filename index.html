@@ -362,7 +362,17 @@
   .tcol .m { font-size: 11px; color: var(--muted); }
   .tcol.sel .m { color: var(--text); font-weight: 800; }
   .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-  .acct { font-weight: 800; font-size: 12px; color: #fff; background: var(--c); }
+  .acct-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 12px 6px; font-size: 14px; font-weight: 700; border-bottom: 1px solid var(--border); }
+  .acct-head small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+  .acct-head small.up { color: #16a34a; }
+  @media (prefers-color-scheme: dark) { .acct-head small.up { color: #4ade80; } }
+  .acct-head small.down { color: var(--danger); }
+  .acct-head > :last-child { text-align: right; }
+  .acct-row { display: flex; align-items: center; }
+  .acct-row + .acct-row { border-top: 1px solid var(--border); }
+  .acct-row .row { flex: 1; min-width: 0; }
+  .acct-edit { flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 18px; }
+  .acct-edit:active { background: var(--surface-2); }
   .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
 </style>
 </head>
@@ -442,10 +452,21 @@
     freelance: { label: 'Freelance',  icon: '💻' },
     other:     { label: 'Other',      icon: '💰' },
   };
-  const ACCOUNTS = [
-    { id: 'rhb',     name: 'RHB',     short: 'RHB', color: '#1d4ed8' },
-    { id: 'maybank', name: 'Maybank', short: 'MBB', color: '#ca8a04' },
-    { id: 'asb',     name: 'ASB',     short: 'ASB', color: '#15803d' },
+  // Listed in the order the Summary tab groups them.
+  const ACCOUNT_TYPES = {
+    bank:       { label: 'Bank',       icon: '🏦', color: '#1d4ed8' },
+    ewallet:    { label: 'E-wallet',   icon: '📱', color: '#0ea5e9' },
+    investment: { label: 'Investment', icon: '📈', color: '#8b5cf6' },
+    cash:       { label: 'Cash',       icon: '💵', color: '#16a34a' },
+  };
+  // Starting accounts. The user can rename, delete and add to them; the IDs never change.
+  const DEFAULT_ACCOUNTS = [
+    { id: 'rhb',     name: 'RHB',          type: 'bank' },
+    { id: 'maybank', name: 'Maybank',      type: 'bank' },
+    { id: 'asb',     name: 'ASB',          type: 'bank' },
+    { id: 'tng',     name: "Touch 'n Go",  type: 'ewallet' },
+    { id: 'moomoo',  name: 'Moomoo',       type: 'investment' },
+    { id: 'cash',    name: 'Cash',         type: 'cash' },
   ];
   const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
   const VIEWS = ['expenses', 'gold', 'summary', 'data'];
@@ -516,7 +537,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      income: [], balances: [], crypto: [], cryptoValue: null, deleted: {},
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, deleted: {},
     };
   }
 
@@ -574,11 +595,23 @@
         createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
 
+    // Data saved before accounts were editable has no list, so it gets the starting accounts.
+    // An existing list is kept as it is, even if empty, so deleted accounts stay deleted.
+    const accountMap = new Map();
+    for (const a of Array.isArray(raw.accounts) ? raw.accounts : base.accounts) {
+      if (!a || typeof a.id !== 'string' || !a.id || typeof a.name !== 'string' || !a.name.trim() || accountMap.has(a.id)) continue;
+      accountMap.set(a.id, {
+        id: a.id, name: a.name.trim().slice(0, 40), type: Object.hasOwn(ACCOUNT_TYPES, a.type) ? a.type : 'bank',
+        createdAt: Number(a.createdAt) || 0, updatedAt: Number(a.updatedAt) || 0,
+      });
+    }
+    const accounts = [...accountMap.values()];
+
     // One balance per account per month. The ID is derived from both, so two devices that enter
     // the same month merge into one entry (the newest wins) instead of duplicating it.
     const balanceMap = new Map();
     for (const x of Array.isArray(raw.balances) ? raw.balances : []) {
-      if (!x || !ACCOUNTS.some(a => a.id === x.account) || !isMonth(x.month) || !Number.isFinite(x.balance)) continue;
+      if (!x || !accountMap.has(x.account) || !isMonth(x.month) || !Number.isFinite(x.balance)) continue;
       const b = {
         id: `bal-${x.account}-${x.month}`, account: x.account, month: x.month, balance: round(x.balance, 2),
         createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
@@ -601,7 +634,7 @@
       ? { value: cv.value === null ? null : round(cv.value, 2), date: isISODate(cv.date) ? cv.date : null, updatedAt: Number(cv.updatedAt) || 0 }
       : null;
 
-    return { version: 1, categories, expenses, gold, income, balances, crypto, cryptoValue, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -622,6 +655,7 @@
       categories: pick(a.categories, b.categories),
       expenses: pick(a.expenses, b.expenses),
       gold: pick(a.gold, b.gold),
+      accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
       balances: pick(a.balances, b.balances),
       crypto: pick(a.crypto, b.crypto),
@@ -869,12 +903,12 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.2<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} bank balances · ${state.crypto.length} crypto purchases</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.3<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases</p>`;
   }
 
   /* ================= Monthly summary ================= */
   const inMonth = (iso, ym) => iso.slice(0, 7) === ym;
-  const accountById = id => ACCOUNTS.find(a => a.id === id);
+  const accountById = id => state.accounts.find(a => a.id === id);
   const balanceOf = (account, ym) => state.balances.find(b => b.account === account && b.month === ym) || null;
   // The latest balance entered for this account before the given month.
   const previousBalance = (account, ym) => state.balances
@@ -888,16 +922,22 @@
     const goldSpending = sum(goldMonth.filter(t => t.tag === 'spending'), goldTotal);
     const goldSaving = sum(goldMonth.filter(t => t.tag === 'saving'), goldTotal);
     const crypto = sum(state.crypto.filter(x => inMonth(x.date, ym)), x => x.cost);
-    // Bank change: this month's balance minus the last one entered before it, per account.
+    // Account change: this month's balance minus the last one entered before it, per account.
     // An account counts only when both balances exist.
-    const accounts = ACCOUNTS.map(a => {
+    const accounts = state.accounts.map(a => {
       const cur = balanceOf(a.id, ym), prev = previousBalance(a.id, ym);
       return { ...a, cur, prev, change: cur && prev ? cur.balance - prev.balance : 0 };
     });
-    const bank = sum(accounts, a => a.change);
+    // Grouped by type, leaving out types that have no accounts.
+    const groups = Object.entries(ACCOUNT_TYPES).map(([type, t]) => {
+      const list = accounts.filter(a => a.type === type);
+      const entered = list.filter(a => a.cur);
+      return { type, ...t, accounts: list, entered: entered.length, total: sum(entered, a => a.cur.balance), change: sum(list, a => a.change) };
+    }).filter(g => g.accounts.length);
+    const accountChange = sum(accounts, a => a.change);
     const spending = expenses + goldSpending;
-    const saving = bank + goldSaving + crypto;
-    return { ym, income, expenses, goldSpending, goldSaving, crypto, bank, accounts, spending, saving, left: income - spending - saving };
+    const saving = accountChange + goldSaving + crypto;
+    return { ym, income, expenses, goldSpending, goldSaving, crypto, accounts, groups, spending, saving, left: income - spending - saving };
   }
 
   const PLOT_H = 92;
@@ -927,7 +967,7 @@
 
     const missing = s.accounts.filter(a => !a.cur).map(a => a.name);
     const firsts = s.accounts.filter(a => a.cur && !a.prev).map(a => a.name);
-    const bankHint = [
+    const accountHint = [
       missing.length ? `No ${mon} balance yet for ${missing.join(', ')}.` : '',
       firsts.length ? `${firsts.join(', ')}: first balance entered, so no change counted.` : '',
     ].filter(Boolean).join(' ');
@@ -958,8 +998,8 @@
         ${line('Expenses', s.expenses)}
         ${line('Gold (spending)', s.goldSpending)}
         ${line('Saving', s.saving, 'h')}
-        ${line('Bank balances change', s.bank, 'd', true)}
-        ${bankHint ? `<span class="hint">${esc(bankHint)}</span>` : ''}
+        ${s.groups.map(g => line(`${g.label} change`, g.change, 'd', true)).join('')}
+        ${accountHint ? `<span class="hint">${esc(accountHint)}</span>` : ''}
         ${line('Gold (saving)', s.goldSaving)}
         ${line('Crypto', s.crypto)}
         <span class="left">Left over</span><span class="left num ${signCls(s.left)}">${srm(s.left)}</span>
@@ -979,18 +1019,15 @@
       ${incomeList.length ? `<div class="card list">${incomeList.map(incomeRow).join('')}</div>`
         : `<div class="card empty" style="padding:20px 16px">No income logged for ${esc(monthLong(ym))}.</div>`}
 
-      <div class="section-title"><span>Bank balances · ${esc(mon)}</span></div>
-      <div class="card list">${s.accounts.map(a => `
-        <button type="button" class="row" data-action="edit-balance" data-account="${a.id}">
-          <span class="avatar acct" style="--c:${a.color}" aria-hidden="true">${a.short}</span>
-          <span class="row-main">
-            <span class="row-title">${esc(a.name)}</span>
-            <span class="row-sub num">${!a.cur ? 'Tap to enter balance'
-              : a.prev ? `<span class="${signCls(a.change)}">${srm(a.change)}</span> vs ${esc(a.prev.month.slice(0, 4) === ym.slice(0, 4) ? MONTHS[Number(a.prev.month.slice(5, 7)) - 1] : monthShort(a.prev.month))}` : 'First balance entered'}</span>
-          </span>
-          <span class="row-amt num">${a.cur ? rm(a.cur.balance) : '–'}</span>
-        </button>`).join('')}
-      </div>
+      <div class="section-title"><span>Accounts · ${esc(mon)}</span><button type="button" data-action="add-account">+ Add account</button></div>
+      ${s.groups.map(g => `
+        <div class="card list">
+          <div class="acct-head">
+            <span>${esc(g.label)}${g.entered && g.entered < g.accounts.length ? `<small>${g.entered} of ${g.accounts.length} balances entered</small>` : ''}</span>
+            <span class="num">${g.entered ? rm(g.total) : '–'}${g.accounts.some(a => a.cur && a.prev) ? `<small class="${signCls(g.change)}">${srm(g.change)}</small>` : ''}</span>
+          </div>
+          ${g.accounts.map(a => accountRow(a, ym)).join('')}
+        </div>`).join('') || '<div class="card empty" style="padding:20px 16px">No accounts yet. Tap <b>+ Add account</b> to add one.</div>'}
 
       <div class="section-title"><span>Crypto savings</span><button type="button" data-action="add-crypto">+ Add</button></div>
       <div class="stats" style="margin-bottom:0">
@@ -1001,6 +1038,23 @@
       <div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="crypto-value">Update value</button><button type="button" class="btn" data-action="add-crypto">+ Purchase</button></div>
       ${state.cryptoValue?.date && cv != null ? `<p class="note" style="margin:-6px 4px 14px">Value last updated ${esc(dateLabel(state.cryptoValue.date))} ${esc(state.cryptoValue.date.slice(0, 4))}.</p>` : ''}
       ${cryptoYear.length ? `<div class="card list">${cryptoYear.map(cryptoRow).join('')}</div>` : ''}`;
+  }
+
+  function accountRow(a, ym) {
+    const t = ACCOUNT_TYPES[a.type];
+    const since = a.prev && (a.prev.month.slice(0, 4) === ym.slice(0, 4) ? MONTHS[Number(a.prev.month.slice(5, 7)) - 1] : monthShort(a.prev.month));
+    return `<div class="acct-row">
+      <button type="button" class="row" data-action="edit-balance" data-account="${esc(a.id)}">
+        <span class="avatar" style="--c:${t.color}" aria-hidden="true">${t.icon}</span>
+        <span class="row-main">
+          <span class="row-title">${esc(a.name)}</span>
+          <span class="row-sub num">${!a.cur ? 'Tap to enter balance'
+            : a.prev ? `<span class="${signCls(a.change)}">${srm(a.change)}</span> vs ${esc(since)}` : 'First balance entered'}</span>
+        </span>
+        <span class="row-amt num">${a.cur ? rm(a.cur.balance) : '–'}</span>
+      </button>
+      <button type="button" class="acct-edit" data-action="edit-account" data-id="${esc(a.id)}" aria-label="Rename or delete ${esc(a.name)}" title="Rename or delete">✎</button>
+    </div>`;
   }
 
   function incomeRow(x) {
@@ -1265,14 +1319,37 @@
     if (!existing) focusAmount();
   }
 
+  function openAccountSheet(existing) {
+    const x = existing || { name: '', type: 'bank' };
+    const body = `
+      <label class="field"><span class="lbl">Name</span><input name="name" maxlength="40" placeholder="e.g. CIMB" value="${esc(x.name)}" autocomplete="off"></label>
+      <div class="field"><span class="lbl">Type</span>
+        <div class="seg">${Object.entries(ACCOUNT_TYPES).map(([k, t]) => `
+          <label><input type="radio" name="type" value="${k}" ${x.type === k ? 'checked' : ''}><span>${t.icon} ${t.label}</span></label>`).join('')}
+        </div>
+      </div>`;
+    openSheet(existing ? 'Edit account' : 'New account', body, fd => {
+      const name = String(fd.get('name') || '').trim().slice(0, 40);
+      const type = String(fd.get('type'));
+      if (!name) return 'Enter a name.';
+      if (!Object.hasOwn(ACCOUNT_TYPES, type)) return 'Pick a type.';
+      if (state.accounts.some(a => a.id !== existing?.id && a.name.toLowerCase() === name.toLowerCase())) return 'You already have an account with that name.';
+      upsert(state.accounts, existing, { name, type });
+      save(); render();
+      toast(existing ? 'Account updated' : `Added “${name}”`);
+    }, existing ? { deleteAction: 'delete-account', deleteId: existing.id } : {});
+    if (!existing) setTimeout(() => sheetForm.elements.namedItem('name')?.focus(), 60);
+  }
+
   function openBalanceSheet(account, ym) {
+    if (!accountById(account)) return;
     const existing = balanceOf(account, ym);
     const body = `
-      <div class="field"><span class="lbl">Account</span>
-        <div class="seg three">${ACCOUNTS.map(a => `
-          <label><input type="radio" name="account" value="${a.id}" ${a.id === account ? 'checked' : ''}><span>${a.name}</span></label>`).join('')}
-        </div>
-      </div>
+      <label class="field"><span class="lbl">Account</span><select name="account">${Object.entries(ACCOUNT_TYPES).map(([type, t]) => {
+        const list = state.accounts.filter(a => a.type === type);
+        return list.length ? `<optgroup label="${esc(t.label)}">${list.map(a =>
+          `<option value="${esc(a.id)}" ${a.id === account ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</optgroup>` : '';
+      }).join('')}</select></label>
       ${monthFieldHtml(ym)}
       <label class="field"><span class="lbl">Balance at the end of the month</span>
         <span class="prefix" style="display:block"><span>RM</span><input name="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${existing ? amountValue(existing.balance) : ''}"></span></label>
@@ -1286,7 +1363,7 @@
       $('#balCalc').innerHTML = prev
         ? `<span>Previous balance (${esc(monthShort(prev.month))})</span><b>${rm(prev.balance)}</b>
            <span class="total">Change</span><b class="total ${Number.isFinite(cur) ? signCls(cur - prev.balance) : ''}">${Number.isFinite(cur) ? srm(cur - prev.balance) : '–'}</b>`
-        : `<span>No earlier balance for ${esc(accountById(acc).name)}, so this month's change counts as RM 0.</span><b></b>`;
+        : `<span>No earlier balance for ${esc(accountById(acc)?.name || 'this account')}, so this month's change counts as RM 0.</span><b></b>`;
     };
 
     openSheet(`${accountById(account).name} balance`, body, fd => {
@@ -1883,8 +1960,11 @@
         t.weight, purity(t.purity).factor, round(pureGrams(t), 3), GOLD_TAGS[t.tag].label]));
     [...state.income].sort((a, b) => a.month.localeCompare(b.month)).forEach(x =>
       rows.push(['Income', x.month, INCOME_TYPES[x.type].label, x.name, x.amount.toFixed(2), '', x.amount.toFixed(2)]));
-    [...state.balances].sort((a, b) => a.month.localeCompare(b.month) || a.account.localeCompare(b.account)).forEach(b =>
-      rows.push(['Bank balance', b.month, accountById(b.account).name, '', b.balance.toFixed(2), '', b.balance.toFixed(2)]));
+    const order = Object.keys(ACCOUNT_TYPES).flatMap(type => state.accounts.filter(a => a.type === type).map(a => a.id));
+    [...state.balances].sort((a, b) => a.month.localeCompare(b.month) || order.indexOf(a.account) - order.indexOf(b.account)).forEach(b => {
+      const acc = accountById(b.account);
+      rows.push([`${ACCOUNT_TYPES[acc.type].label} balance`, b.month, acc.name, '', b.balance.toFixed(2), '', b.balance.toFixed(2)]);
+    });
     [...state.crypto].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
       rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
     if (state.cryptoValue?.value != null)
@@ -1897,14 +1977,19 @@
     e.target.value = '';
     if (!file) return;
     try {
-      const next = normalize(JSON.parse(await file.text()));
-      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} bank balances and ${next.crypto.length} crypto purchases`;
+      const raw = JSON.parse(await file.text());
+      const next = normalize(raw);
+      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} account balances and ${next.crypto.length} crypto purchases`;
       if (!confirm(signedIn()
         ? `Restore ${counts}?\n\nThey will be merged with the entries already in the app and in Google Drive.`
         : `Restore ${counts}?\n\nThis replaces everything currently in the app.`)) return;
       if (signedIn()) {
         const now = Date.now();   // restored entries count as the newest version
-        [...next.categories, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto].forEach(x => { x.updatedAt = now; });
+        // A backup from before accounts were editable only brings back the accounts its balances need,
+        // so it doesn't undo renames or other deletions.
+        const accounts = Array.isArray(raw.accounts) ? next.accounts
+          : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         state = merge(state, next);
       } else {
@@ -1943,6 +2028,21 @@
       case 'add-income': openIncomeSheet(); break;
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
+      case 'add-account': openAccountSheet(); break;
+      case 'edit-account': { const a = accountById(id); if (a) openAccountSheet(a); break; }
+      case 'delete-account': {
+        const a = accountById(id);
+        if (!a) { sheet.close(); break; }
+        const gone = state.balances.filter(b => b.account === id);
+        if (!confirm(gone.length
+          ? `Delete “${a.name}” and its ${gone.length} monthly balance${gone.length === 1 ? '' : 's'}? Saving for those months will change. This cannot be undone.`
+          : `Delete “${a.name}”?`)) break;
+        gone.forEach(b => tombstone(b.id));
+        state.balances = state.balances.filter(b => b.account !== id);
+        state.accounts = state.accounts.filter(v => v.id !== id);
+        tombstone(id); save(); sheet.close(); render(); toast('Account deleted');
+        break;
+      }
       case 'add-crypto': openCryptoSheet(); break;
       case 'edit-crypto': { const x = state.crypto.find(v => v.id === id); if (x) openCryptoSheet(x); break; }
       case 'crypto-value': openCryptoValueSheet(); break;
@@ -1995,16 +2095,18 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, bank balances, crypto and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
           [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto].forEach(x => { deleted[x.id] = now; });
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
+          const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
+          state.accounts.forEach(a => { if (!defaultAccounts.has(a.id)) deleted[a.id] = now; });
           state = defaultState();
           state.deleted = deleted;
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
-          state.categories.forEach(c => { c.updatedAt = now + 1; });   // default categories stay
+          [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
           save(); ui.catFilter = null; render(); toast('All data deleted');
         }
         break;
