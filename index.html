@@ -397,6 +397,15 @@
   .price-card .note { margin-top: 6px; }
   .price-card .fail { color: var(--danger); font-weight: 600; }
 
+  .gold-item + .gold-item { border-top: 1px solid var(--border); }
+  .mkt { margin: 0 8px 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 14px; display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; align-items: center; }
+  .mkt > b { text-align: right; }
+  .mkt .wide { grid-column: 1 / -1; }
+  .mkt .over { color: var(--danger); font-weight: 700; }
+  .mkt .under { color: #15803d; font-weight: 700; }
+  @media (prefers-color-scheme: dark) { .mkt .under { color: #4ade80; } }
+  .mkt .btn { min-height: 44px; width: auto; padding: 0 16px; }
+
   /* ---------- Bill split ---------- */
   .sp-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 8px; }
   .sp-add .btn { width: auto; }
@@ -596,11 +605,42 @@
   // The built-in address isn't saved as a setting, so a later change to it reaches everyone.
   const customProxy = v => { const url = httpsUrl(v); return url === DEFAULT_PROXY ? '' : url; };
 
-  // Average price per gram of the gold bought, at the price locked on each purchase date.
-  function averageLocked(gold) {
-    const locked = gold.filter(t => t.lock999);
-    const g = sum(locked, t => t.weight * priceFactor(t.purity));   // grams of 999-equivalent gold
-    return { count: locked.length, grams: g, avg999: g ? sum(locked, t => t.weight * priceFactor(t.purity) * t.lock999) / g : null };
+  // The gold price history has one entry per date. If there are several for a date, a price typed by
+  // hand beats an automatic one. Then the newest typed price wins, or the first automatic one, so a
+  // purchase's price doesn't move once it's saved.
+  const priceId = date => `price-${date}`;
+  function betterPrice(x, y) {
+    if (x.manual !== y.manual) return x.manual ? x : y;
+    if (x.updatedAt !== y.updatedAt) return (x.updatedAt > y.updatedAt) === x.manual ? x : y;
+    return x.p999 <= y.p999 ? x : y;
+  }
+  function pricesByDate(list) {
+    const byDate = new Map();
+    for (const x of list) byDate.set(x.date, byDate.has(x.date) ? betterPrice(byDate.get(x.date), x) : x);
+    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  // Market price per gram of the gold bought, at the price saved for each purchase date.
+  function averageLocked(gold, prices) {
+    const byDate = new Map(prices.map(x => [x.date, x.p999]));
+    const priced = gold.filter(t => byDate.has(t.date));
+    const g = sum(priced, t => t.weight * priceFactor(t.purity));   // grams of 999-equivalent gold
+    return { count: priced.length, grams: g, avg999: g ? sum(priced, t => t.weight * priceFactor(t.purity) * byDate.get(t.date)) / g : null };
+  }
+
+  // What was paid per gram, before making charges, against the market price at the same purity.
+  function comparePaid(t, p999) {
+    const paid = t.price / t.weight, market = p999 * priceFactor(t.purity);
+    return { paid, market, diff: paid - market, percent: (paid - market) / market * 100 };
+  }
+
+  // The Gold tab's summary, per gram of 999 gold: the average saved market price from the first
+  // purchase until today, and the average paid before making charges.
+  function goldAverages(gold, prices, today) {
+    const first = gold.reduce((d, t) => (!d || t.date < d ? t.date : d), null);
+    const days = first ? prices.filter(x => x.date >= first && x.date <= today) : [];
+    const g = sum(gold, t => t.weight * priceFactor(t.purity));
+    return { first, days: days.length, market: days.length ? sum(days, x => x.p999) / days.length : null, cost: g ? sum(gold, t => t.price) / g : null };
   }
 
   // Work out a bill in sen. Each item is shared equally by its people, and the charges follow what
@@ -632,7 +672,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [],
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
   }
@@ -674,8 +714,6 @@
         tag: t.tag in GOLD_TAGS ? t.tag : defaultTag(t.type === 'bar' ? 'bar' : 'jewelry'),
         price: round(t.price, 2), making: Number.isFinite(t.making) && t.making > 0 ? round(t.making, 2) : 0,
         item: String(t.item || '').slice(0, 60),
-        // The 999 price per gram on the purchase date. It only counts for the date it was locked for.
-        ...(Number.isFinite(t.lock999) && t.lock999 > 0 && t.lockDate === t.date ? { lock999: round(t.lock999, 4), lockDate: t.date } : { lock999: null, lockDate: null }),
         createdAt: Number(t.createdAt) || 0, updatedAt: Number(t.updatedAt) || 0,
       }));
 
@@ -733,6 +771,15 @@
       ? { value: cv.value === null ? null : round(cv.value, 2), date: isISODate(cv.date) ? cv.date : null, updatedAt: Number(cv.updatedAt) || 0 }
       : null;
 
+    // Gold price history: the 999 price per gram for each date. Older data kept the price on each
+    // purchase (lock999), so those move into the history.
+    const oldLocks = (Array.isArray(raw.gold) ? raw.gold : [])
+      .filter(t => t && t.lock999 && t.lockDate === t.date && !(priceId(t.date) in deleted))
+      .map(t => ({ date: t.date, p999: t.lock999, manual: false, updatedAt: 1 }));
+    const prices = pricesByDate([...(Array.isArray(raw.prices) ? raw.prices : []), ...oldLocks]
+      .filter(x => x && isISODate(x.date) && Number.isFinite(x.p999) && x.p999 > 0)
+      .map(x => ({ id: priceId(x.date), date: x.date, p999: round(x.p999, 4), manual: x.manual === true, updatedAt: Number(x.updatedAt) || 0 })));
+
     const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
       if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
       const people = x.people.filter((p, i, all) => p && typeof p.id === 'string' && p.id && typeof p.name === 'string' && p.name.trim() && all.findIndex(q => q?.id === p.id) === i)
@@ -756,7 +803,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -772,23 +819,17 @@
       for (const y of ys) { const x = byId.get(y.id); if (!x || stamp(y) > stamp(x)) byId.set(y.id, y); }
       return [...byId.values()].filter(x => !(deleted[x.id] >= stamp(x)));
     };
-    // Locking a price doesn't count as an edit, so carry it over from either copy. If the two copies
-    // locked different prices, both devices settle on the same one.
-    const withLock = t => {
-      const locks = [a, b].map(d => d.gold.find(x => x.id === t.id))
-        .filter(x => x && x.lock999 && x.date === t.date && (!t.lock999 || stamp(x) === stamp(t))).map(x => x.lock999);
-      return locks.length ? { ...t, lock999: Math.min(...locks), lockDate: t.date } : t;
-    };
     return normalize({
       version: 1, deleted,
       categories: pick(a.categories, b.categories),
       expenses: pick(a.expenses, b.expenses),
-      gold: pick(a.gold, b.gold).map(withLock),
+      gold: pick(a.gold, b.gold),
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
       balances: pick(a.balances, b.balances),
       crypto: pick(a.crypto, b.crypto),
       splits: pick(a.splits, b.splits),
+      prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
     });
@@ -967,6 +1008,7 @@
         <div class="value num">${gFmt.format(y.pure)} <small>g</small></div>
         <div class="sub num">${rm(y.total)} spent · ${y.count} ${y.count === 1 ? 'purchase' : 'purchases'}</div>
       </div>
+      ${goldAveragesHtml()}
       ${y.count ? `
         <div class="stats">
           <div class="stat"><div class="k">Total weight</div><div class="v num">${grams(y.weight)}</div><div class="s">before purity</div></div>
@@ -991,14 +1033,14 @@
 
   function goldRow(t) {
     const p = purity(t.purity);
-    return `<button type="button" class="row" data-action="edit-gold" data-id="${esc(t.id)}">
+    return `<div class="gold-item"><button type="button" class="row" data-action="edit-gold" data-id="${esc(t.id)}">
       <span class="avatar goldav" aria-hidden="true">${esc(p.id)}</span>
       <span class="row-main">
         <span class="row-title">${esc(t.item || GOLD_TYPES[t.type].label)} <span class="chip-tag">${GOLD_TYPES[t.type].label}</span> <span class="chip-tag ${t.tag}">${GOLD_TAGS[t.tag].label}</span></span>
         <span class="row-sub num">${esc(dateLabel(t.date))} · ${grams(t.weight)} · <b>${grams(pureGrams(t))} pure</b></span>
       </span>
-      <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}${t.lock999 ? `<small title="Gold price on the purchase date">locked ${rm(t.lock999 * priceFactor(t.purity))}/g</small>` : ''}</span>
-    </button>`;
+      <span class="row-amt num">${rm(goldTotal(t))}${t.making ? `<small>+${rm(t.making)} making</small>` : ''}</span>
+    </button>${marketHtml(t)}</div>`;
   }
 
   function renderData() {
@@ -1057,7 +1099,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.7<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Expense &amp; Gold Tracker · v1.8<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1198,7 +1240,7 @@
 
   /* ================= Gold price ================= */
   // Prices come through the built-in proxy, or the one in Settings. The latest one is kept on this device and refreshed
-  // once a day. Each purchase then locks the price of its own date, and keeps it.
+  // once a day. The first price of each day goes into the price history, which syncs.
   const PRICE_KEY = 'expense-gold-tracker/price';
   const readPrice = raw => (raw && raw.xauusd > 0 && raw.usdmyr > 0 && isISODate(raw.day) ? raw : null);
   const price = { latest: readPrice(readJSON(localStorage, PRICE_KEY)), busy: false, error: '', locking: false, noPrice: new Set() };
@@ -1229,31 +1271,96 @@
       price.busy = false;
       if (showsPrice()) render();
     }
-    await lockPrices();
+    await fillPrices();
   }
 
-  // Lock the price for every purchase that doesn't have one yet.
-  async function lockPrices() {
+  const priceOn = date => state.prices.find(x => x.date === date) || null;
+  function setPrice(date, p999, manual) {
+    const id = priceId(date);
+    state.prices = [...state.prices.filter(x => x.date !== date),
+      { id, date, p999: round(p999, 4), manual, updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }]
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+  function removePrice(date) {
+    state.prices = state.prices.filter(x => x.date !== date);
+    tombstone(priceId(date));
+    price.noPrice.delete(date);
+  }
+
+  // Save today's price, and look up the price for each purchase date that isn't in the history yet.
+  async function fillPrices() {
     if (price.locking) return;
     price.locking = true;
     let changed = false;
     try {
+      const day = todayISO();
+      if (price.latest?.day === day && !priceOn(day)) { setPrice(day, per999(price.latest), false); changed = true; }
       for (;;) {
-        const today = todayISO();
-        const next = state.gold.find(t => !t.lock999 && t.date <= today && !price.noPrice.has(t.date));
-        if (!next) break;
-        const date = next.date;
+        // Today's own price is handled above. Future dates have no price yet.
+        const date = state.gold.find(t => t.date < day && !priceOn(t.date) && !price.noPrice.has(t.date))?.date;
+        if (!date) break;
         try {
-          if (date === today && price.latest?.day !== today) break;   // wait for today's price
-          const value = round(per999(date === today ? price.latest : await fetchPrice(date)), 4);
-          state.gold.forEach(t => { if (!t.lock999 && t.date === date) { t.lock999 = value; t.lockDate = date; changed = true; } });
+          const value = per999(await fetchPrice(date));
+          if (!priceOn(date)) { setPrice(date, value, false); changed = true; }   // may have been typed in meanwhile
         } catch (err) {
           if (err.status !== 404) break;   // try again next time
           price.noPrice.add(date);
         }
       }
     } finally { price.locking = false; }
-    if (changed) { save(); if (ui.view !== 'data') render(); }
+    if (!changed) return;
+    persist();
+    if (hasToken()) scheduleSync();   // if signed out of Drive, the next sync sends it, without a reminder
+    if (ui.view !== 'data') render();
+  }
+
+  // Under each purchase: the market price on its date, and how the price paid compares.
+  function marketHtml(t) {
+    const saved = priceOn(t.date), perGram = t.price / t.weight;
+    if (!saved) {
+      return `<div class="mkt num">
+        <span>You paid</span><b>${rm(perGram)}/g</b>
+        <span><b>Price not saved</b><br>for ${esc(dateLabel(t.date))} ${yearOf(t.date)}</span>
+        <button type="button" class="btn" data-action="enter-price" data-date="${esc(t.date)}">Enter price</button>
+      </div>`;
+    }
+    const c = comparePaid(t, saved.p999), even = Math.abs(c.diff) < 0.005;
+    return `<div class="mkt num">
+      <span>You paid</span><b>${rm(c.paid)}/g</b>
+      <span>Market price, 999</span><b>${rm(saved.p999)}/g</b>
+      <span>Market price, 916</span><b>${rm(saved.p999 * priceFactor('916'))}/g</b>
+      ${['999', '916'].includes(t.purity) ? '' : `<span>Market price, ${esc(t.purity)}</span><b>${rm(c.market)}/g</b>`}
+      <span class="wide ${even ? '' : c.diff > 0 ? 'over' : 'under'}">${even ? `Same as the ${esc(t.purity)} market price`
+        : `${rm(Math.abs(c.diff))}/g (${Math.abs(c.percent).toFixed(1)}%) ${c.diff > 0 ? 'above' : 'below'} the ${esc(t.purity)} market price`}</span>
+    </div>`;
+  }
+
+  function goldAveragesHtml() {
+    if (!state.gold.length) return '';
+    const a = goldAverages(state.gold, state.prices, todayISO());
+    const stat = (label, v, sub) => `<div class="stat"><div class="k">${label}</div><div class="v num">${v == null ? '–' : `${rm(v)}/g`}</div>
+      <div class="s num">${v == null ? '' : `916: ${rm(v * priceFactor('916'))}/g<br>`}${sub}</div></div>`;
+    return `<div class="section-title"><span>Average per gram (999)</span></div>
+      <div class="stats">
+        ${stat('Market price', a.market, a.days ? `${a.days} saved ${a.days === 1 ? 'day' : 'days'} since ${esc(dateLabel(a.first))} ${yearOf(a.first)}` : 'No saved prices yet')}
+        ${stat('My average cost', a.cost, 'what you paid, before making charges')}
+      </div>`;
+  }
+
+  function openPriceSheet(date) {
+    const saved = priceOn(date);
+    openSheet('Gold price', `
+      <p class="note large">What was the gold price per gram on <b>${esc(dateLabel(date))} ${yearOf(date)}</b>?</p>
+      <div class="field"><span class="lbl">Price is for</span><div class="seg">
+        <label><input type="radio" name="purity" value="999" checked><span>999 (24K)</span></label>
+        <label><input type="radio" name="purity" value="916"><span>916 (22K)</span></label></div></div>
+      <div class="field">${bigAmountHtml(saved ? saved.p999 : '', 'Price per gram in RM')}</div>`, fd => {
+      const value = parseNum(fd.get('amount'));
+      if (!(value > 0)) return 'Enter the price per gram in RM.';
+      setPrice(date, value / priceFactor(String(fd.get('purity'))), true);
+      save(); render(); toast('Gold price saved');
+    });
+    focusAmount();
   }
 
   // The compact card at the top of the Gold tab. If an update fails, it says so and keeps showing
@@ -1277,7 +1384,7 @@
   }
 
   function goldPriceHtml() {
-    const p = price.latest, a = averageLocked(state.gold);
+    const p = price.latest, a = averageLocked(state.gold, state.prices);
     const now = p ? per999(p) : null;
     const diff = now && a.avg999 ? now - a.avg999 : null;
     const missing = state.gold.length - a.count;
@@ -1297,7 +1404,7 @@
           <div class="stat"><div class="k">Average cost, 999</div><div class="v num">${rm(a.avg999)}</div><div class="s num">${diff == null ? 'per gram' : `today <span class="${signCls(diff)}">${srm(diff)}</span>/g`}</div></div>
           <div class="stat"><div class="k">Average cost, 916</div><div class="v num">${rm(a.avg999 * 0.916)}</div><div class="s num">${diff == null ? 'per gram' : `today <span class="${signCls(diff)}">${srm(diff * 0.916)}</span>/g`}</div></div>
         </div>` : ''}
-      ${state.gold.length ? `<p class="note" style="margin:0 4px 14px">Average cost uses the gold price locked on each purchase date, weighted by grams. Making charges aren't included.${missing ? ` ${missing} of ${state.gold.length} purchases ${missing === 1 ? 'has' : 'have'} no locked price yet. You can enter one by editing the purchase.` : ''}</p>` : ''}`;
+      ${state.gold.length ? `<p class="note" style="margin:0 4px 14px">Average cost here uses the market price saved for each purchase date, weighted by grams. Making charges aren't included.${missing ? ` ${missing} of ${state.gold.length} purchases ${missing === 1 ? 'has' : 'have'} no saved price yet. You can enter one in the Gold tab.` : ''}</p>` : ''}`;
   }
 
   /* ================= Bill split ================= */
@@ -1621,7 +1728,8 @@
     // The tag follows the type (jewelry → spending, bar → saving) until the user picks one.
     let tagChosen = !!existing && existing.tag !== defaultTag(existing.type);
     const num = (v, dp) => (v === '' || v == null ? '' : Number(v).toFixed(dp));
-    const lockShown = num(t.lock999, 2);
+    const savedPrice = existing && priceOn(t.date);
+    const lockShown = num(savedPrice?.p999, 2);
     const body = `
       <div class="field"><span class="lbl">Type</span>
         <div class="seg">
@@ -1653,7 +1761,7 @@
       <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(t.date)}" required></label>
       <label class="field"><span class="lbl">999 gold price on that date, per gram</span>
         <span class="prefix" style="display:block"><span>RM</span><input name="lock" inputmode="decimal" placeholder="Filled in automatically" value="${lockShown}" autocomplete="off"></span></label>
-      <p class="field-hint">Locked for this purchase and used for your average cost. Leave it empty to look it up.</p>
+      <p class="field-hint">Saved for this date, so it applies to every purchase on the same day. Leave it empty to look it up.</p>
       <div class="calc num" id="goldCalc" aria-live="polite"></div>`;
 
     const updateCalc = e => {
@@ -1693,20 +1801,17 @@
       if (!PURITIES.some(x => x.id === p)) return 'Pick a purity.';
       const item = String(fd.get('item') || '').trim().slice(0, 60);
 
-      // Keep the locked price unless the user typed another one. A new date needs a new price.
       const lockRaw = String(fd.get('lock') || '').trim();
-      let lock999 = null;
-      if (lockRaw && lockRaw === lockShown) lock999 = date === t.date ? t.lock999 : null;
-      else if (lockRaw) {
-        lock999 = round(parseNum(lockRaw), 4);
-        if (!(lock999 > 0)) return 'Enter the gold price per gram, or leave it empty.';
-      }
+      const typedPrice = lockRaw && lockRaw !== lockShown ? parseNum(lockRaw) : null;
+      if (typedPrice !== null && !(typedPrice > 0)) return 'Enter the gold price per gram, or leave it empty.';
 
-      const rec = { weight, price, making, date, purity: p, type, tag, item, lock999, lockDate: lock999 ? date : null };
+      const rec = { weight, price, making, date, purity: p, type, tag, item };
       const now = Date.now();
       const target = existing && state.gold.find(v => v.id === existing.id);
       if (target) Object.assign(target, rec, { updatedAt: now });
       else state.gold.push({ id: existing?.id || uid(), ...rec, createdAt: existing?.createdAt || now, updatedAt: now });
+      if (typedPrice) setPrice(date, typedPrice, true);
+      else if (!lockRaw && lockShown && date === t.date) removePrice(date);   // emptied: look it up again
       save();
       ui.year = yearOf(date);
       render();
@@ -2405,13 +2510,17 @@
   const csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\r\n');
 
   function exportCSV() {
-    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Locked 999 price (RM/g)', 'Locked price at purity (RM/g)']];
+    const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Market 999 price (RM/g)', 'Market price at purity (RM/g)',
+      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)']];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
       rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), '', '', '']));
-    [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t =>
+    [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
+      const saved = priceOn(t.date), c = saved && comparePaid(t, saved.p999);
       rows.push(['Gold', t.date, GOLD_TYPES[t.type].label, t.item, t.price.toFixed(2), t.making.toFixed(2), goldTotal(t).toFixed(2),
         t.weight, purity(t.purity).factor, round(pureGrams(t), 3), GOLD_TAGS[t.tag].label,
-        t.lock999 ? t.lock999.toFixed(2) : '', t.lock999 ? (t.lock999 * priceFactor(t.purity)).toFixed(2) : '']));
+        ...(saved ? [saved.p999, c.market, saved.p999 * priceFactor('916')].map(v => v.toFixed(2)) : ['', '', '']),
+        (t.price / t.weight).toFixed(2), ...(saved ? [c.diff.toFixed(2), c.percent.toFixed(1)] : ['', ''])]);
+    });
     [...state.income].sort((a, b) => a.month.localeCompare(b.month)).forEach(x =>
       rows.push(['Income', x.month, INCOME_TYPES[x.type].label, x.name, x.amount.toFixed(2), '', x.amount.toFixed(2)]));
     const order = Object.keys(ACCOUNT_TYPES).flatMap(type => state.accounts.filter(a => a.type === type).map(a => a.id));
@@ -2423,6 +2532,9 @@
       rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
     if (state.cryptoValue?.value != null)
       rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
+    // Price history: only the market price columns are filled in, so the amount columns still add up.
+    state.prices.forEach(x => rows.push(['Gold price', x.date, x.manual ? 'Typed in' : 'Saved automatically', '', '', '', '', '', '', '', '',
+      x.p999.toFixed(2), '', (x.p999 * priceFactor('916')).toFixed(2), '', '', '']));
     // One row per person, so each split's rows add up to its total.
     [...state.splits].sort((a, b) => a.date.localeCompare(b.date)).forEach(s => splitBill(s).shares.forEach(p =>
       rows.push(['Bill split share', s.date, s.title || 'Bill', `${p.name} (paid by ${personName(s, s.paidBy)})`, p.amount.toFixed(2), '', p.amount.toFixed(2)])));
@@ -2436,7 +2548,7 @@
     try {
       const raw = JSON.parse(await file.text());
       const next = normalize(raw);
-      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} account balances, ${next.crypto.length} crypto purchases and ${next.splits.length} bill splits`;
+      const counts = `${next.expenses.length} expenses, ${next.gold.length} gold purchases, ${next.income.length} income entries, ${next.balances.length} account balances, ${next.crypto.length} crypto purchases, ${next.splits.length} bill splits and ${next.prices.length} saved gold prices`;
       if (!confirm(signedIn()
         ? `Restore ${counts}?\n\nThey will be merged with the entries already in the app and in Google Drive.`
         : `Restore ${counts}?\n\nThis replaces everything currently in the app.`)) return;
@@ -2446,7 +2558,7 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
@@ -2489,6 +2601,7 @@
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
       case 'update-app': updateApp(); break;
+      case 'enter-price': openPriceSheet(el.dataset.date); break;
       case 'refresh-price': refreshPrice(true); break;
       case 'add-split': openSplitSheet(); break;
       case 'view-split': { const x = state.splits.find(v => v.id === id); if (x) openSplitView(x); break; }
@@ -2560,11 +2673,11 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices].forEach(x => { deleted[x.id] = now; });
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
           state.accounts.forEach(a => { if (!defaultAccounts.has(a.id)) deleted[a.id] = now; });

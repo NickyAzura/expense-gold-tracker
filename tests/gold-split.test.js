@@ -1,4 +1,4 @@
-// Tests for bill splitting, locked gold prices and how both are synced in index.html.
+// Tests for bill splitting, gold price history and how both are synced in index.html.
 // Run with:  node tests/gold-split.test.js
 'use strict';
 const assert = require('assert');
@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const begin = html.indexOf('  /* ================= Constants');
 const end = html.indexOf('  function load()');
 if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
-const { normalize, merge, splitBill, averageLocked } = new Function(html.slice(begin, end) + '\nreturn { normalize, merge, splitBill, averageLocked };')();
+const { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages } = new Function(html.slice(begin, end) + '\nreturn { normalize, merge, splitBill, averageLocked, comparePaid, goldAverages };')();
 
 let failed = 0;
 function t(name, fn) {
@@ -38,21 +38,45 @@ t('a free bill is no problem', () => assert.deepStrictEqual(amounts(splitBill(bi
 
 const gold = extra => ({ id: 'g', date: '2026-12-10', weight: 10, purity: '916', type: 'bar', price: 4000, updatedAt: 10, ...extra });
 const one = (...xs) => normalize({ gold: xs });
+const P = (date, p999, updatedAt, manual = false) => ({ date, p999, updatedAt, manual });
+const list = s => s.prices.map(x => [x.date, x.p999, x.manual]);
 t('average cost is weighted by 999-equivalent grams', () => {
-  const a = averageLocked(one(gold({ id: '1', purity: '999', lock999: 400, lockDate: '2026-12-10' }), gold({ id: '2', lock999: 500, lockDate: '2026-12-10' }), gold({ id: '3' })).gold);
+  const s = normalize({ gold: [gold({ id: '1', purity: '999' }), gold({ id: '2', date: '2026-12-11' }), gold({ id: '3', date: '2026-12-12' })],
+    prices: [P('2026-12-10', 400, 5), P('2026-12-11', 500, 5)] });
+  const a = averageLocked(s.gold, s.prices);
   assert.strictEqual(a.count, 2);
   near(a.avg999, (10 * 400 + 9.16 * 500) / 19.16);
 });
-t('a price locked for another date is dropped', () => assert.strictEqual(one(gold({ lock999: 400, lockDate: '2026-12-09' })).gold[0].lock999, null));
-t('a lock survives a merge with a copy without one, even a newer copy', () => {
-  const locked = one(gold({ lock999: 400, lockDate: '2026-12-10' })), edited = one(gold({ item: 'Bar', updatedAt: 20 }));
-  for (const m of [merge(locked, edited), merge(edited, locked)]) assert.deepStrictEqual([m.gold[0].lock999, m.gold[0].item], [400, 'Bar']);
-  const moved = one(gold({ date: '2026-12-11', updatedAt: 20 }));
-  assert.strictEqual(merge(locked, moved).gold[0].lock999, null);
+t('prices locked on purchases move into the history', () => {
+  const s = one(gold({ lock999: 400, lockDate: '2026-12-10' }), gold({ id: 'h', date: '2026-12-11', lock999: 410, lockDate: '2026-12-09' }));
+  assert.deepStrictEqual(list(s), [['2026-12-10', 400, false]]);
+  assert.ok(!('lock999' in s.gold[0]));
+  assert.deepStrictEqual(list(normalize(JSON.parse(JSON.stringify(s)))), list(s));
 });
-t('two devices that locked different prices agree', () => {
-  const x = one(gold({ lock999: 400, lockDate: '2026-12-10' })), y = one(gold({ lock999: 401, lockDate: '2026-12-10' }));
-  assert.strictEqual(merge(x, y).gold[0].lock999, merge(y, x).gold[0].lock999);
+t('price histories merge by date, the same way on both devices', () => {
+  const a = normalize({ prices: [P('2026-12-10', 400, 5), P('2026-12-11', 450, 5, true), P('2026-12-12', 300, 5, true)] });
+  const b = normalize({ prices: [P('2026-12-10', 401, 9), P('2026-12-11', 451, 9), P('2026-12-12', 310, 9, true), P('2026-12-13', 500, 9)] });
+  const want = [['2026-12-10', 400, false], ['2026-12-11', 450, true], ['2026-12-12', 310, true], ['2026-12-13', 500, false]];
+  assert.deepStrictEqual(list(merge(a, b)), want);
+  assert.deepStrictEqual(list(merge(b, a)), want);
+});
+t('a removed price stays removed, and a newer one can replace it', () => {
+  const old = one(gold({ lock999: 400, lockDate: '2026-12-10' }));
+  const removed = normalize({ gold: old.gold, deleted: { 'price-2026-12-10': 20 } });
+  const again = normalize({ gold: old.gold, deleted: { 'price-2026-12-10': 20 }, prices: [P('2026-12-10', 420, 21)] });
+  for (const m of [merge(old, removed), merge(removed, old)]) assert.deepStrictEqual(list(m), []);
+  for (const m of [merge(old, again), merge(again, old)]) assert.deepStrictEqual(list(m), [['2026-12-10', 420, false]]);
+});
+t('price paid is compared with the market at the same purity', () => {
+  const c = comparePaid(gold({ price: 5038 }), 500);
+  near(c.paid, 503.8); near(c.market, 458); near(c.diff, 45.8); near(c.percent, 10);
+});
+t('the Gold tab averages cover the first purchase until today', () => {
+  const a = goldAverages([gold({ purity: '999', price: 4000 }), gold({ id: 'h', date: '2026-12-12', price: 4580 })],
+    [P('2026-12-01', 1, 1), P('2026-12-10', 400, 1), P('2026-12-12', 500, 1), P('2026-12-20', 9, 1)], '2026-12-15');
+  assert.deepStrictEqual([a.first, a.days, a.market], ['2026-12-10', 2, 450]);
+  near(a.cost, 8580 / 19.16);
+  assert.deepStrictEqual(goldAverages([], [], '2026-12-15'), { first: null, days: 0, market: null, cost: null });
 });
 t('splits and settings sync, and deleted splits stay deleted', () => {
   const s = { ...bill([{ name: 'Tea', qty: 1, price: 2, who: ['a', 'zz'] }], { service: 10 }), id: 's', date: '2026-12-10', paidBy: 'b', updatedAt: 10 };
