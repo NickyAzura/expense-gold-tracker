@@ -867,9 +867,12 @@
     return [...parts, ...directory, record(22, [[4, 0x06054B50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, offset], [2, 0]])];
   }
 
-  // All gold bought, as grams of the goal's purity (10 g of 916 counts as 9.16 g of 999).
-  function goalProgress(gold, goal) {
-    const have = round(sum(gold, t => t.weight * priceFactor(t.purity)) / priceFactor(goal.purity), 3);
+  // Each year can have a yearly goal and a monthly goal (the same target for every month of it).
+  const goalId = (year, period) => `goal-${year}-${period}`;
+  // Gold bought in a year ("2027") or month ("2027-03"), as grams of the goal's purity (10 g of 916
+  // counts as 9.16 g of 999).
+  function goalProgress(gold, goal, when) {
+    const have = round(sum(gold.filter(t => t.date.startsWith(`${when}-`)), t => t.weight * priceFactor(t.purity)) / priceFactor(goal.purity), 3);
     return { have, left: Math.max(0, round(goal.grams - have, 3)), percent: round(have / goal.grams * 100, 6) };
   }
 
@@ -940,7 +943,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoal: null, receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -1074,11 +1077,21 @@
       .filter(x => x && Number.isFinite(x.limit) && x.limit > 0 && categories.some(c => c.id === x.category))
       .map(x => [x.category, { id: budgetId(x.category), category: x.category, limit: round(x.limit, 2), updatedAt: Number(x.updatedAt) || 0 }])).values()];
 
-    // The gold goal. grams: null means it was removed.
-    const gg = raw.goldGoal;
-    const goldGoal = gg && typeof gg === 'object' && (gg.grams === null || (Number.isFinite(gg.grams) && gg.grams > 0))
-      ? { grams: gg.grams === null ? null : round(gg.grams, 3), purity: gg.purity === '916' ? '916' : '999', updatedAt: Number(gg.updatedAt) || 0 }
-      : null;
+    // Gold goals. Up to version 2.2 there was a single goal with no year (goldGoal). It becomes the
+    // yearly goal for 2027, the year this changed, so every device converts it the same way.
+    const oldGoal = raw.goldGoal && typeof raw.goldGoal === 'object' ? { ...raw.goldGoal, year: 2027, period: 'year' } : null;
+    if (oldGoal?.grams === null) {   // it was removed
+      const id = goalId(2027, 'year');
+      deleted[id] = Math.max(deleted[id] || 0, Number(oldGoal.updatedAt) || 0);
+    }
+    const goals = new Map();
+    for (const x of [...(Array.isArray(raw.goldGoals) ? raw.goldGoals : []), oldGoal]) {
+      if (!x || !Number.isInteger(x.year) || x.year < 1900 || x.year > 9999 || !['year', 'month'].includes(x.period) || !Number.isFinite(x.grams) || !(x.grams > 0)) continue;
+      const id = goalId(x.year, x.period), updatedAt = Number(x.updatedAt) || 0;
+      if (deleted[id] >= updatedAt || goals.get(id)?.updatedAt >= updatedAt) continue;
+      goals.set(id, { id, year: x.year, period: x.period, grams: round(x.grams, 3), purity: x.purity === '916' ? '916' : '999', updatedAt });
+    }
+    const goldGoals = [...goals.values()];
 
     const splits = (Array.isArray(raw.splits) ? raw.splits : []).map(x => {
       if (!x || !isISODate(x.date) || !Array.isArray(x.people) || !Array.isArray(x.items)) return null;
@@ -1103,7 +1116,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoal, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoals, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1142,7 +1155,7 @@
       bills: pick(a.bills, b.bills),
       billSkips: pick(a.billSkips, b.billSkips),
       lastBackup: Math.max(a.lastBackup, b.lastBackup),
-      goldGoal: (b.goldGoal?.updatedAt || 0) > (a.goldGoal?.updatedAt || 0) ? b.goldGoal : a.goldGoal,
+      goldGoals: pick(a.goldGoals, b.goldGoals),
       prices: pricesByDate([...a.prices, ...b.prices].filter(x => !(deleted[x.id] >= x.updatedAt))),
       settings: b.settings.updatedAt > a.settings.updatedAt ? b.settings : a.settings,
       cryptoValue: (b.cryptoValue?.updatedAt || 0) > (a.cryptoValue?.updatedAt || 0) ? b.cryptoValue : a.cryptoValue,
@@ -1182,6 +1195,7 @@
     }
   }
 
+  const GOAL_PERIOD_KEY = 'expense-gold-tracker/goal-period';
   let state = load();
   const ui = {
     view: VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
@@ -1193,6 +1207,8 @@
     receiptSearch: { text: '', from: '', to: '' },
     packYear: null,                 // year chosen for the year-end pack
     lastCategory: null,
+    goalPeriod: readJSON(localStorage, GOAL_PERIOD_KEY) === 'month' ? 'month' : 'year',   // which gold goal is shown, kept on this device
+    goalMonth: null,                // month shown for a monthly goal (0–11); null is this month
   };
 
   const catById = id => state.categories.find(c => c.id === id) || state.categories.find(c => c.id === 'other') || DEFAULT_CATEGORIES.at(-1);
@@ -1612,7 +1628,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.2<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.3<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1962,28 +1978,50 @@
     </div>`;
   }
 
+  const goalFor = (year, period) => state.goldGoals.find(g => g.id === goalId(year, period));
+  const goalMonth = () => ui.goalMonth ?? new Date().getMonth();
+
+  // The year is the one shown at the top of the tab, so the whole page is always about the same year.
   function goldGoalHtml() {
-    const goal = state.goldGoal?.grams ? state.goldGoal : null;
-    if (!goal) return `<div class="section-title"><span>Gold goal</span></div>
-      <div class="card btn-stack"><p class="note">Set a target in grams and watch your progress.</p>
-        <button type="button" class="btn" data-action="edit-goal">Set a gold goal</button></div>`;
-    const g = goalProgress(state.gold, goal);
-    return `<div class="section-title"><span>Gold goal</span><button type="button" style="min-height:44px" data-action="edit-goal">Change</button></div>
-      <div class="card" style="padding:8px 16px">${progressHtml(`${grams(g.have)} of ${grams(goal.grams)}`, `${Math.floor(g.percent)}%`, g.percent, '',
-        `${g.left ? `${grams(g.left)} of ${goal.purity} to go` : '🎉 Goal reached!'}<br>Counts all your gold, converted to ${goal.purity}.`)}</div>`;
+    const year = ui.year, monthly = ui.goalPeriod === 'month', month = goalMonth(), now = new Date().getFullYear();
+    const goal = goalFor(year, ui.goalPeriod);
+    const known = [year, now - 5, now + 5, ...state.gold.map(t => yearOf(t.date)), ...state.goldGoals.map(g => g.year)];
+    const first = known.reduce((a, b) => Math.min(a, b)), last = known.reduce((a, b) => Math.max(a, b));
+    const years = Array.from({ length: last - first + 1 }, (_, i) => last - i);
+    const when = monthly ? monthLong(monthKey(year, month)) : String(year);
+    const yearField = `<label class="field"><span class="lbl">Year</span><select id="goalYear">${years.map(y => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select></label>`;
+    let body;
+    if (goal) {
+      const g = goalProgress(state.gold, goal, monthly ? monthKey(year, month) : String(year));
+      body = progressHtml(`${grams(g.have)} of ${grams(goal.grams)}`, `${Math.floor(g.percent)}%`, g.percent, '',
+        `${g.left ? `${grams(g.left)} of ${goal.purity} to go` : '🎉 Goal reached!'}<br>Counts gold bought in ${esc(when)}, converted to ${goal.purity}.`);
+    } else {
+      body = `<div class="btn-stack" style="margin-top:14px"><p class="note">${monthly ? `No monthly goal for ${year} yet. Set how many grams you'd like to buy each month.` : `No yearly goal yet. Set how many grams you'd like to buy in ${year}.`}</p>
+        <button type="button" class="btn" data-action="edit-goal">Set a ${monthly ? 'monthly' : 'yearly'} goal</button></div>`;
+    }
+    return `<div class="section-title"><span>Gold goal</span>${goal ? '<button type="button" style="min-height:44px" data-action="edit-goal">Change</button>' : ''}</div>
+      <div class="card" id="goalCard"><div class="seg" role="radiogroup" aria-label="Goal type">${[['year', 'Yearly'], ['month', 'Monthly']].map(([v, label]) => `
+        <label><input type="radio" name="goalPeriod" value="${v}" ${ui.goalPeriod === v ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+        ${monthly ? `<div class="two"><label class="field"><span class="lbl">Month</span><select id="goalMonth">${MONTHS.map((m, i) =>
+          `<option value="${i}" ${i === month ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>${yearField}</div>` : yearField}
+        ${body}</div>`;
   }
 
   function openGoalSheet() {
-    const goal = state.goldGoal?.grams ? state.goldGoal : null;
-    openSheet('Gold goal', `
-      <label class="field big-amount suffix"><input name="grams" inputmode="decimal" placeholder="20" value="${goal ? Number(goal.grams) : ''}" autocomplete="off" aria-label="Target in grams"><span>g</span></label>
+    const year = ui.year, period = ui.goalPeriod, monthly = period === 'month', goal = goalFor(year, period);
+    // A new goal starts from the closest year's target, ready to change.
+    const x = goal || state.goldGoals.filter(g => g.period === period).sort((a, b) => Math.abs(a.year - year) - Math.abs(b.year - year) || b.year - a.year)[0];
+    openSheet(`${monthly ? 'Monthly' : 'Yearly'} gold goal for ${year}`, `
+      <label class="field big-amount suffix"><input name="grams" inputmode="decimal" placeholder="${monthly ? 2 : 20}" value="${x ? Number(x.grams) : ''}" autocomplete="off" aria-label="Target in grams"><span>g</span></label>
+      <p class="field-hint">${monthly ? `The target for each month of ${year}.` : `The target for the whole of ${year}.`}</p>
       <div class="field"><span class="lbl">Purity</span><div class="seg">${['999', '916'].map(id => `
-        <label><input type="radio" name="purity" value="${id}" ${(goal?.purity || '999') === id ? 'checked' : ''}><span>${purity(id).label}</span></label>`).join('')}</div></div>`, fd => {
-      const target = round(parseNum(fd.get('grams')), 3);
+        <label><input type="radio" name="purity" value="${id}" ${(x?.purity || '999') === id ? 'checked' : ''}><span>${purity(id).label}</span></label>`).join('')}</div></div>`, fd => {
+      const target = round(parseNum(fd.get('grams')), 3), id = goalId(year, period);
       if (!(target > 0)) return 'Enter your target in grams.';
-      state.goldGoal = { grams: target, purity: fd.get('purity') === '916' ? '916' : '999', updatedAt: Date.now() };
-      save(); render(); saved('Gold goal');
-    }, goal ? { deleteAction: 'delete-goal', deleteId: '' } : {});
+      state.goldGoals = [...state.goldGoals.filter(g => g.id !== id),
+        { id, year, period, grams: target, purity: fd.get('purity') === '916' ? '916' : '999', updatedAt: Math.max(Date.now(), (state.deleted[id] || 0) + 1) }];
+      save(); render(); saved(`${monthly ? 'Monthly' : 'Yearly'} goal for ${year}`);
+    }, goal ? { deleteAction: 'delete-goal', deleteId: goal.id } : {});
     if (!goal) setTimeout(() => sheetForm.elements.namedItem('grams')?.focus(), 60);
   }
 
@@ -3615,7 +3653,7 @@
     // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
     state.bills.forEach(b => rows.push(['Recurring bill', '', catById(b.category).name, `${b.name}: RM ${b.amount.toFixed(2)}, due on day ${b.day} of each month`]));
-    if (state.goldGoal?.grams) rows.push(['Gold goal', '', '', `${state.goldGoal.grams} g of ${state.goldGoal.purity}`]);
+    [...state.goldGoals].sort((a, b) => a.id.localeCompare(b.id)).forEach(g => rows.push(['Gold goal', '', g.period === 'month' ? 'Monthly' : 'Yearly', `${g.year}: ${g.grams} g of ${g.purity}${g.period === 'month' ? ' each month' : ''}`]));
     // Price history: only the market price columns are filled in, so the amount columns still add up.
     state.prices.forEach(x => rows.push(['Gold price', x.date, x.manual ? 'Typed in' : 'Saved automatically', '', '', '', '', '', '', '', '',
       x.p999.toFixed(2), '', (x.p999 * priceFactor('916')).toFixed(2), '', '', '']));
@@ -3650,9 +3688,8 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips].forEach(x => { x.updatedAt = now; });
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
-        if (next.goldGoal) next.goldGoal.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
         state = merge(state, next);
       } else {
@@ -3724,9 +3761,9 @@
         }
         break;
       case 'delete-goal':
-        if (confirm('Remove your gold goal?')) {
-          state.goldGoal = { ...state.goldGoal, grams: null, updatedAt: Date.now() };
-          save(); sheet.close(); render(); toast('Gold goal removed');
+        if (confirm('Remove this gold goal?')) {
+          state.goldGoals = state.goldGoals.filter(g => g.id !== id);
+          tombstone(id); save(); sheet.close(); render(); toast('Gold goal removed');
         }
         break;
       case 'clear-search':
@@ -3825,11 +3862,11 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goal, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips].forEach(x => { deleted[x.id] = now; });
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
           const defaultAccounts = new Set(DEFAULT_ACCOUNTS.map(a => a.id));
@@ -3838,7 +3875,6 @@
           state = { ...defaultState(), settings };   // percentages and the proxy address stay
           ui.splitDraft = null;
           state.deleted = deleted;
-          state.goldGoal = { grams: null, purity: '999', updatedAt: now };
           state.cryptoValue = { value: null, date: null, updatedAt: now };   // so a sync doesn't bring it back
           [...state.categories, ...state.accounts].forEach(x => { x.updatedAt = now + 1; });   // default categories and accounts stay
           save(); ui.catFilter = null; render(); toast('All data deleted');
@@ -3882,6 +3918,18 @@
   });
 
   document.addEventListener('input', e => {
+    if (e.target.closest('#goalCard')) {
+      const { id, name, value } = e.target, focus = id ? `#${id}` : `#goalCard [name="${name}"]:checked`;
+      if (id === 'goalYear') ui.year = Number(value);
+      else if (id === 'goalMonth') ui.goalMonth = Number(value);
+      else {
+        ui.goalPeriod = value;
+        try { localStorage.setItem(GOAL_PERIOD_KEY, JSON.stringify(value)); } catch { /* lasts until the app closes */ }
+      }
+      render();
+      $(focus)?.focus({ preventScroll: true });
+      return;
+    }
     if (e.target.id === 'packYear') ui.packYear = Number(e.target.value);
     if (e.target.closest('#rcSearch') && e.target.name in ui.receiptSearch) {
       ui.receiptSearch[e.target.name] = e.target.value;

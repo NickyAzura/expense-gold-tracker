@@ -41,24 +41,44 @@ t('tax relief lists only tagged entries from that year', () => {
   assert.strictEqual(g[1].items[0].date, '2026-01-02');
 });
 
-t('the goal counts gold at its purity', () => {
-  const gold = [{ weight: 10, purity: '999' }, { weight: 5, purity: '916' }];
-  assert.deepStrictEqual(goalProgress(gold, { grams: 20, purity: '999' }), { have: 14.58, left: 5.42, percent: 72.9 });
-  assert.strictEqual(goalProgress([gold[1]], { grams: 4, purity: '916' }).left, 0);
+t('a goal counts only its own year or month, at its purity', () => {
+  const gold = [{ date: '2027-03-31', weight: 10, purity: '999' }, { date: '2027-04-01', weight: 5, purity: '916' }, { date: '2026-12-31', weight: 50, purity: '999' }];
+  const goal = { grams: 20, purity: '999' };
+  assert.deepStrictEqual(goalProgress(gold, goal, '2027'), { have: 14.58, left: 5.42, percent: 72.9 });
+  assert.deepStrictEqual(goalProgress(gold, goal, '2027-03'), { have: 10, left: 10, percent: 50 });
+  assert.strictEqual(goalProgress(gold, goal, '2028').have, 0);
+  assert.strictEqual(goalProgress(gold, { grams: 4, purity: '916' }, '2027-04').left, 0);
+});
+
+const goal = (year, period, grams, updatedAt) => ({ year, period, grams, purity: '999', updatedAt });
+const targets = s => Object.fromEntries(s.goldGoals.map(g => [g.id, g.grams]));
+t('goals for different years and periods sync separately', () => {
+  const a = normalize({ goldGoals: [goal(2027, 'year', 20, 5), goal(2027, 'month', 2, 9), goal(2026, 'year', 10, 5)] });
+  const b = normalize({ goldGoals: [goal(2027, 'year', 25, 8), goal(2027, 'month', 3, 6)], deleted: { 'goal-2026-year': 7 } });
+  for (const m of [merge(a, b), merge(b, a)]) assert.deepStrictEqual(targets(m), { 'goal-2027-year': 25, 'goal-2027-month': 2 });
+  assert.deepStrictEqual(normalize({ goldGoals: [goal(2027, 'week', 5, 1), goal('2027', 'year', 5, 1), goal(2027, 'year', 0, 1), null] }).goldGoals, []);
+});
+t('the old single goal becomes the yearly goal for 2027', () => {
+  const old = { goldGoal: { grams: 20, purity: '916', updatedAt: 5 } };
+  assert.deepStrictEqual(normalize(old).goldGoals, [{ id: 'goal-2027-year', year: 2027, period: 'year', grams: 20, purity: '916', updatedAt: 5 }]);
+  assert.strictEqual('goldGoal' in normalize(old), false);
+  // A phone on an older version can't undo a newer change or removal.
+  for (const [newer, want] of [[{ goldGoals: [goal(2027, 'year', 30, 9)] }, { 'goal-2027-year': 30 }], [{ deleted: { 'goal-2027-year': 9 } }, {}], [{ goldGoal: { grams: null, updatedAt: 9 } }, {}]])
+    for (const m of [merge(normalize(old), normalize(newer)), merge(normalize(newer), normalize(old)), normalize({ ...old, ...newer })]) assert.deepStrictEqual(targets(m), want);
 });
 
 t('older data loads without budgets, goal or tags', () => {
   const s = normalize({ expenses: [exp()] });
-  assert.deepStrictEqual([s.budgets, s.goldGoal, s.expenses[0].taxRelief], [[], null, false]);
+  assert.deepStrictEqual([s.budgets, s.goldGoals, s.expenses[0].taxRelief], [[], [], false]);
 });
 
-t('budgets and goal sync, newest first, and removals stick', () => {
-  const a = normalize({ budgets: [{ category: 'food', limit: 500, updatedAt: 5 }, { category: 'gone', limit: 5, updatedAt: 5 }], goldGoal: { grams: 20, purity: '999', updatedAt: 5 } });
-  const b = normalize({ budgets: [{ category: 'food', limit: 600, updatedAt: 9 }], goldGoal: { grams: null, updatedAt: 9 } });
+t('budgets sync, newest first, and removals stick', () => {
+  const a = normalize({ budgets: [{ category: 'food', limit: 500, updatedAt: 5 }, { category: 'gone', limit: 5, updatedAt: 5 }] });
+  const b = normalize({ budgets: [{ category: 'food', limit: 600, updatedAt: 9 }] });
   const c = normalize({ deleted: { 'budget-food': 20 } });
   assert.strictEqual(a.budgets.length, 1);
-  for (const m of [merge(a, b), merge(b, a)]) assert.deepStrictEqual([m.budgets[0].limit, m.goldGoal.grams], [600, null]);
-  for (const m of [merge(a, c), merge(c, a)]) assert.deepStrictEqual([m.budgets, m.goldGoal.grams], [[], 20]);
+  for (const m of [merge(a, b), merge(b, a)]) assert.deepStrictEqual(m.budgets[0].limit, 600);
+  for (const m of [merge(a, c), merge(c, a)]) assert.deepStrictEqual(m.budgets, []);
 });
 
 t('a tax tag survives a copy from an older version, but not a newer untagging', () => {
