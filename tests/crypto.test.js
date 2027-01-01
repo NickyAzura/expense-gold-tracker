@@ -1,0 +1,98 @@
+// Tests for coins, their prices and how they sync in index.html, and for the coin part of proxy/worker.js.
+// Run with:  node tests/crypto.test.js
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+const html = read('index.html');
+const begin = html.indexOf('  /* ================= Constants');
+const end = html.indexOf('  function load()');
+if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
+const { normalize, merge, coinSummary } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, coinSummary };`)();
+
+let failed = 0;
+async function t(name, fn) {
+  try { await fn(); console.log(`PASS ${name}`); } catch (err) { failed++; console.log(`FAIL ${name}\n     ${err.message}`); }
+}
+const T = 1_800_000_000_000;
+const buy = extra => ({ id: 'p1', date: '2027-01-01', cost: 100, coin: 'HBAR', coinId: 'hedera-hashgraph', qty: 500, createdAt: T, updatedAt: T, ...extra });
+const coin = extra => ({ coin: 'hedera-hashgraph', symbol: 'HBAR', name: 'Hedera', createdAt: T, updatedAt: T, ...extra });
+const price = extra => ({ coin: 'hedera-hashgraph', date: '2027-01-01', myr: 0.18, updatedAt: T, ...extra });
+const both = (a, b) => [merge(a, b), merge(b, a)];
+
+// Run the worker with a pretend CoinGecko and cache.
+function worker(answers) {
+  const calls = [], store = new Map();
+  const caches = { default: { match: async k => store.get(k.url || k)?.clone(), put: async (k, v) => { store.set(k.url || k, v); } } };
+  const fetch = async (url, o) => { calls.push({ url, key: o.headers['x-cg-demo-api-key'] }); const [status, body] = answers(url); return new Response(JSON.stringify(body), { status }); };
+  const code = new Function('fetch', 'globalThis', `${read('proxy/worker.js').replace('export default', 'return')}`)(fetch, { caches });
+  const ask = async (query, { origin = 'https://nickyazura.github.io', env = { COINGECKO_KEY: 'SECRET' } } = {}) => {
+    const res = await code.fetch(new Request(`https://proxy.test/${query}`, { headers: origin ? { Origin: origin } : {} }), env, { waitUntil() {} });
+    return { status: res.status, text: await res.text() };
+  };
+  return { ask, calls };
+}
+
+(async () => {
+  await t('quantity, average cost, value, gain and percent', () => {
+    assert.deepStrictEqual(coinSummary([{ qty: 0.1, cost: 10 }, { qty: 0.2, cost: 50 }], 300), { qty: 0.3, cost: 60, average: 200, value: 90, gain: 30, percent: 50 });
+    assert.deepStrictEqual(coinSummary([{ qty: 2, cost: 60 }], null), { qty: 2, cost: 60, average: 30, value: null, gain: null, percent: null });
+    assert.strictEqual(coinSummary([{ qty: 2, cost: 60 }], 15).percent, -50);
+    assert.strictEqual(coinSummary([], 15).average, null);
+  });
+  await t('older purchases load without a coin or quantity', () => {
+    const s = normalize({ crypto: [{ id: 'o', date: '2026-01-01', cost: 50, coin: 'BTC', updatedAt: T }, buy({ id: 'q', qty: -1 }), buy({ id: 'r', coinId: '../x' })] });
+    assert.deepStrictEqual(s.crypto.map(x => [x.coin, x.coinId, x.qty]), [['BTC', '', null], ['HBAR', '', null], ['HBAR', '', null]]);
+    assert.deepStrictEqual([s.coins, s.coinPrices], [[], []]);
+  });
+  await t('one price per coin and day, and none for coins that are gone', () => {
+    const s = normalize({ coins: [coin()], coinPrices: [price(), price({ myr: 0.2, updatedAt: T + 5 }), price({ myr: 0.1, updatedAt: T + 1 }), price({ date: '2026-12-31' }), price({ coin: 'ethereum' }), price({ date: '2026-12-30', myr: 0 })] });
+    assert.deepStrictEqual(s.coinPrices.map(x => [x.date, x.myr]), [['2027-01-01', 0.2], ['2026-12-31', 0.18]]);
+  });
+  await t('coins, purchases and prices sync, and a removed coin stays removed', () => {
+    const a = normalize({ coins: [coin()], crypto: [buy()], coinPrices: [price()] });
+    const b = normalize({ coins: [coin({ coin: 'ethereum', symbol: 'ETH', name: 'Ethereum' }), coin()], coinPrices: [price({ myr: 0.2, updatedAt: T + 9 })] });
+    for (const m of both(a, b)) assert.deepStrictEqual([m.coins.map(x => x.symbol).sort(), m.crypto.length, m.coinPrices.map(x => x.myr)], [['ETH', 'HBAR'], 1, [0.2]]);
+    const gone = normalize({ deleted: { 'coin-hedera-hashgraph': T + 1, p1: T + 1 } });
+    for (const m of both(a, gone)) assert.deepStrictEqual([m.coins, m.crypto, m.coinPrices], [[], [], []]);
+    // A purchase added on another phone brings its coin back.
+    for (const m of both(a, normalize({ deleted: { 'coin-hedera-hashgraph': T + 1 } }))) assert.deepStrictEqual([m.coins.map(x => x.symbol), m.crypto.length], [['HBAR'], 1]);
+  });
+  await t('coin and quantity survive a copy from an older version, but not a newer change', () => {
+    const a = normalize({ crypto: [buy()] });
+    for (const m of both(a, normalize({ crypto: [buy({ coinId: undefined, qty: undefined })] }))) assert.deepStrictEqual([m.crypto[0].coinId, m.crypto[0].qty], ['hedera-hashgraph', 500]);
+    for (const m of both(a, normalize({ crypto: [buy({ qty: 7, updatedAt: T + 1 })] }))) assert.strictEqual(m.crypto[0].qty, 7);
+  });
+
+  await t('proxy: search sends the key to CoinGecko only, and keeps the result', async () => {
+    const w = worker(() => [200, { coins: [{ id: 'hedera-hashgraph', name: 'Hedera', symbol: 'HBAR', thumb: 'x' }, { id: 'a b', name: 'bad', symbol: 'B' }] }]);
+    const r = await w.ask('?coin-search=HBar');
+    assert.deepStrictEqual([r.status, JSON.parse(r.text)], [200, { coins: [{ id: 'hedera-hashgraph', name: 'Hedera', symbol: 'HBAR' }] }]);
+    await w.ask('?coin-search=hbar');
+    assert.deepStrictEqual(w.calls, [{ url: 'https://api.coingecko.com/api/v3/search?query=hbar', key: 'SECRET' }]);
+    assert.ok(!r.text.includes('SECRET'));
+  });
+  await t('proxy: prices fetch only the coins that are not kept yet, and skip unknown ones', async () => {
+    const w = worker(url => [200, Object.fromEntries(new URL(url).searchParams.get('ids').split(',').filter(x => x !== 'nope').map(x => [x, { myr: x.length }]))]);
+    assert.deepStrictEqual(JSON.parse((await w.ask('?coins=ethereum,nope')).text), { prices: { ethereum: 8 } });
+    assert.deepStrictEqual(JSON.parse((await w.ask('?coins=ethereum,bitcoin,bitcoin')).text), { prices: { ethereum: 8, bitcoin: 7 } });
+    assert.deepStrictEqual(w.calls.map(c => new URL(c.url).searchParams.get('ids')), ['ethereum,nope', 'bitcoin']);
+  });
+  await t('proxy: refuses other sites and bad requests, and reports limits', async () => {
+    const w = worker(() => [429, {}]);
+    const status = async (...a) => (await w.ask(...a)).status;
+    assert.deepStrictEqual([await status('?coins=ethereum', { origin: 'https://evil.example' }), await status('?coins=ethereum', { origin: '' }), await status('?coins='), await status('?coins=a/b'), await status(`?coins=${Array.from({ length: 51 }, (_, i) => `c${i}`)}`), await status('?coin-search=x')], [403, 403, 400, 400, 400, 400]);
+    assert.strictEqual(w.calls.length, 0);
+    assert.strictEqual(await status('?coins=ethereum'), 429);
+  });
+  await t('proxy: the gold price still works', async () => {
+    const w = worker(url => [200, url.includes('gold-api') ? { price: 3577, updatedAt: '2027-01-01T00:00:00Z' } : { date: '2026-12-31', rates: { MYR: 4.18 } }]);
+    const d = JSON.parse((await w.ask('')).text);
+    assert.deepStrictEqual([d.xauusd, d.usdmyr, w.calls.some(c => c.key)], [3577, 4.18, false]);
+  });
+
+  console.log(failed ? `\n${failed} failed` : '\nAll passed');
+  process.exit(failed ? 1 : 0);
+})();

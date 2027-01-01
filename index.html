@@ -304,7 +304,7 @@
     position: fixed; left: 50%; z-index: 50; bottom: calc(var(--tabbar) + var(--safe-b) + 90px);
     transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
     background: #0a1228; color: #fff; border: 1px solid var(--coin); padding: 12px 18px; border-radius: 12px; font-weight: 600; font-size: calc(15px * var(--fs));
-    transition: .2s; max-width: calc(100% - 32px); box-shadow: 0 8px 20px rgba(0, 0, 0, .25);
+    transition: .2s; max-width: calc(100% - 32px); overflow-wrap: anywhere; box-shadow: 0 8px 20px rgba(0, 0, 0, .25);
   }
   .toast.show { opacity: 1; transform: translateX(-50%); }
 
@@ -391,6 +391,19 @@
   .acct-edit { flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: calc(18px * var(--fs)); }
   .acct-edit:active { background: var(--surface-2); }
   .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
+
+  /* ---------- Coins ---------- */
+  .coin-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 10px; }
+  .coin-head b { font-size: calc(18px * var(--fs)); overflow-wrap: anywhere; }
+  .coin .sum .d { padding-left: 0; }
+  .coin .sum > .num { min-width: 0; overflow-wrap: anywhere; }
+  .coin .btn-row { margin-top: 12px; }
+  .coin .row { padding: 10px 0; }
+  .coin .row .avatar { display: none; }
+  .coin .row-title { white-space: normal; overflow-wrap: anywhere; }
+  :root[data-large] .coin .row { flex-wrap: wrap; }
+  :root[data-large] .coin .row-main { flex: 1 1 100%; }
+  .coin .list { padding: 0; margin-top: 10px; border-top: 1px solid var(--border); }
 
   /* ---------- Expenses by month ---------- */
   .month-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; margin: 10px 0; padding: 10px 16px; text-align: left;
@@ -538,7 +551,8 @@
   .settle b { white-space: nowrap; }
 
   /* ---------- Large text: give the words more room ---------- */
-  .hero .value { font-size: min(calc(36px * var(--fs)), 11vw); }
+  .hero .value { font-size: min(calc(36px * var(--fs)), 11vw); overflow-wrap: anywhere; }
+  :root[data-large] .hero .value { font-size: min(calc(36px * var(--fs)), 9vw); }
   .tabbar button { font-size: min(calc(12px * var(--fs)), 3.6vw); }
   :root[data-large] :is(.stats, .two, .seg.three) { grid-template-columns: 1fr; }
   :root[data-large] :is(.photos, .seg.metric) { grid-template-columns: 1fr 1fr; }
@@ -861,6 +875,21 @@
     });
   }
 
+  // What someone holds of one coin. price is RM per coin, or null if there isn't one.
+  function coinSummary(purchases, price) {
+    const qty = Number(sum(purchases, x => x.qty).toPrecision(12)), cost = round(sum(purchases, x => x.cost), 2);
+    const value = price === null ? null : round(qty * price, 2), gain = value === null ? null : round(value - cost, 2);
+    return { qty, cost, average: qty ? cost / qty : null, value, gain, percent: gain === null || !cost ? null : gain / cost * 100 };
+  }
+  const isCoinId = v => typeof v === 'string' && /^[\w.-]{1,100}$/.test(v);
+  const coinRecId = coin => `coin-${coin}`;
+  const coinPriceId = (coin, date) => `coinprice-${coin}-${date}`;
+  const QUICK_COINS = [
+    { coin: 'hedera-hashgraph', symbol: 'HBAR', name: 'Hedera' },
+    { coin: 'injective-protocol', symbol: 'INJ', name: 'Injective' },
+    { coin: 'ethereum', symbol: 'ETH', name: 'Ethereum' },
+  ];
+
   // The saved gold price is fetched again once it's an hour old, from another day, or has no valid time.
   const PRICE_MAX_AGE = 3600_000;
   const priceIsOld = (latest, now, today) => !latest || latest.day !== today || !(latest.at <= now && now - latest.at < PRICE_MAX_AGE);
@@ -1040,7 +1069,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], reliefs: [], marital: [], receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, splits: [], prices: [], budgets: [], goldGoals: [], reliefs: [], marital: [], receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -1133,8 +1162,28 @@
       .filter(x => x && isISODate(x.date) && Number.isFinite(x.cost) && x.cost > 0)
       .map(x => ({
         id: String(x.id || uid()), date: x.date, cost: round(x.cost, 2), coin: String(x.coin || '').slice(0, 30),
+        // Purchases from before version 2.9 have no coin from the list and no quantity.
+        ...(isCoinId(x.coinId) && Number.isFinite(x.qty) && x.qty > 0 ? { coinId: x.coinId, qty: x.qty } : { coinId: '', qty: null }),
         createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
+
+    const coinMap = new Map();
+    for (const x of [...(Array.isArray(raw.coins) ? raw.coins : []),
+      // A coin with purchases is always in the list.
+      ...crypto.filter(c => c.coinId).map(c => ({ coin: c.coinId, symbol: c.coin, name: c.coin }))]) {
+      if (!x || !isCoinId(x.coin) || coinMap.has(x.coin)) continue;
+      const symbol = String(x.symbol || x.coin).slice(0, 30);
+      coinMap.set(x.coin, { id: coinRecId(x.coin), coin: x.coin, symbol, name: String(x.name || symbol).slice(0, 60), createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0 });
+    }
+    const coins = [...coinMap.values()];
+    // One price per coin and day, the newest. Prices of coins that were removed go too.
+    const coinPriceMap = new Map();
+    for (const x of Array.isArray(raw.coinPrices) ? raw.coinPrices : []) {
+      if (!x || !coinMap.has(x.coin) || !isISODate(x.date) || !Number.isFinite(x.myr) || !(x.myr > 0)) continue;
+      const id = coinPriceId(x.coin, x.date), updatedAt = Number(x.updatedAt) || 0;
+      if (!(coinPriceMap.get(id)?.updatedAt > updatedAt)) coinPriceMap.set(id, { id, coin: x.coin, date: x.date, myr: x.myr, updatedAt });
+    }
+    const coinPrices = [...coinPriceMap.values()];
 
     // The crypto bucket's current value, entered by hand. value: null means "not set".
     const cv = raw.cryptoValue;
@@ -1244,7 +1293,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, cryptoValue, splits, prices, budgets, goldGoals, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1268,6 +1317,7 @@
       if (!expenseIds.has(x.expenseId)) deleted[x.id] = Math.max(deleted[x.id] || 0, stamp(x), deleted[x.expenseId] || 0);
       return expenseIds.has(x.expenseId);
     });
+    const coinTags = new Map([...a.crypto, ...b.crypto].filter(x => x.coinId).map(x => [`${x.id} ${stamp(x)}`, { coinId: x.coinId, qty: x.qty }]));
     const billTags = new Map([...a.bills, ...b.bills].filter(x => x.reliefType).map(x => [`${x.id} ${stamp(x)}`, x.reliefType]));
     return normalize({
       version: 1, deleted, receipts,
@@ -1279,7 +1329,9 @@
       accounts: pick(a.accounts, b.accounts),
       income: pick(a.income, b.income),
       balances: pick(a.balances, b.balances),
-      crypto: pick(a.crypto, b.crypto),
+      crypto: pick(a.crypto, b.crypto).map(x => (x.coinId ? x : { ...x, ...coinTags.get(`${x.id} ${stamp(x)}`) })),   // same for coins and quantities
+      coins: pick(a.coins, b.coins),
+      coinPrices: pick(a.coinPrices, b.coinPrices),
       splits: pick(a.splits, b.splits),
       budgets: pick(a.budgets, b.budgets),
       bills: pick(a.bills, b.bills).map(x => (x.reliefType ? x : { ...x, reliefType: billTags.get(`${x.id} ${stamp(x)}`) })),   // same for bills
@@ -1345,6 +1397,7 @@
     monthsOpen: { ...readJSON(localStorage, MONTHS_OPEN_KEY) },   // expense months opened or closed by hand, kept on this device
     taxOpen: { ...readJSON(localStorage, TAX_OPEN_KEY) },   // same for the tax relief groups and the months inside them
     found: { key: '', closed: new Set() },   // months closed while searching or filtering, not kept
+    coinsOpen: new Set(),           // coins whose purchases are shown
     goalMonth: null,                // month shown for a monthly goal (0–11); null is this month
   };
 
@@ -1905,7 +1958,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.8<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.9<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -1978,10 +2031,6 @@
       `<span class="${cls}">${label}</span><span class="${cls} num ${signed ? signCls(v) : ''}">${signed ? srm(v) : rm(v)}</span>`;
 
     const incomeList = state.income.filter(x => x.month === ym).sort((a, b) => b.amount - a.amount);
-    const cryptoYear = state.crypto.filter(x => yearOf(x.date) === ui.year).sort(byNewest);
-    const cost = sum(state.crypto, x => x.cost);
-    const cv = state.cryptoValue?.value ?? null;
-    const gain = cv == null ? null : cv - cost;
 
     $('#view-summary').innerHTML = `
       <div class="year-switch month-switch" role="group" aria-label="Month">
@@ -2037,16 +2086,7 @@
           ${g.accounts.map(a => accountRow(a, ym)).join('')}
         </div>`).join('') || emptyHtml('', 'Add a bank, e-wallet or cash account to follow your savings.', 'add-account', 'Add your first account', true)}
 
-      <div class="section-title"><span>Crypto savings</span><button type="button" data-action="add-crypto">+ Add</button></div>
-      <div class="stats" style="margin-bottom:0">
-        <div class="stat"><div class="k">Cost basis</div><div class="v num">${rm(cost)}</div><div class="s">${state.crypto.length} ${state.crypto.length === 1 ? 'purchase' : 'purchases'}, all years</div></div>
-        <div class="stat"><div class="k">Current value</div><div class="v num">${cv == null ? '–' : rm(cv)}</div>
-          <div class="s num">${gain == null ? 'Not set yet' : `<span class="${signCls(gain)}">${srm(gain)}${cost ? ` (${gain >= 0 ? '+' : '−'}${Math.abs((gain / cost) * 100).toFixed(1)}%)` : ''}</span>`}</div></div>
-      </div>
-      <div class="btn-row" style="margin-bottom:14px"><button type="button" class="btn" data-action="crypto-value">Update value</button><button type="button" class="btn" data-action="add-crypto">+ Purchase</button></div>
-      ${state.cryptoValue?.date && cv != null ? `<p class="note" style="margin:-6px 4px 14px">Value last updated ${esc(dateLabel(state.cryptoValue.date))} ${esc(state.cryptoValue.date.slice(0, 4))}.</p>` : ''}
-      ${cryptoYear.length ? `<div class="card list">${cryptoYear.map(cryptoRow).join('')}</div>`
-        : emptyHtml('', `No crypto bought in ${ui.year}.`, 'add-crypto', state.crypto.length ? 'Add a purchase' : 'Add your first crypto purchase', true)}`;
+      ${cryptoHtml()}`;
   }
 
   function trendHtml(ym) {
@@ -2156,6 +2196,143 @@
       }
       toast('Statement is ready');
     }, { submitLabel: 'Download' });
+  }
+
+  /* ================= Crypto ================= */
+  // Coins, purchases and prices are part of the synced data. The proxy only gets coin names, never amounts.
+  const coinFetch = { busy: false, failed: new Set(), error: '' };
+  const coinPurchases = coin => state.crypto.filter(x => x.coinId === coin).sort(byNewest);
+  const lastCoinPrice = coin => state.coinPrices.filter(x => x.coin === coin).sort((a, b) => b.date.localeCompare(a.date))[0] || null;
+  const coinQty = n => n.toLocaleString('en-MY', { maximumFractionDigits: 10 });
+  // Small prices need more decimals, such as RM 0.1827.
+  const coinRm = n => (n >= 1 ? rm(n) : `RM ${n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: n > 0 ? Math.min(18, 3 - Math.floor(Math.log10(n))) : 2 })}`);
+  const gainHtml = (gain, percent) => `<span class="${signCls(gain)}">${srm(gain)}${percent === null ? '' : ` (${percent >= 0 ? '+' : '−'}${Math.abs(percent).toFixed(1)}%)`}</span>`;
+  const longDate = d => `${dateLabel(d)} ${d.slice(0, 4)}`;
+
+  async function askCoins(query) {
+    let res;
+    try {
+      res = await fetch(`${state.settings.proxy || DEFAULT_PROXY}?${query}`, { signal: AbortSignal.timeout(20_000), cache: 'no-store' });
+    } catch (err) {
+      throw new Error(!navigator.onLine ? "You're offline." : err.name === 'TimeoutError' ? 'It took too long.' : "The price service couldn't be reached.");
+    }
+    const d = await res.json().catch(() => null);
+    if (res.status === 429) throw new Error('Too many requests. Try again in a minute.');
+    if (!res.ok || !(d?.coins || d?.prices)) throw new Error("The price service isn't available for coins right now.");
+    return d;
+  }
+
+  // Fetch prices for the coins held. Without `force`, only the ones that are more than an hour old.
+  async function refreshCoins(force = false) {
+    if (coinFetch.busy) return;
+    const today = todayISO(), held = [...new Set(state.crypto.filter(x => x.coinId).map(x => x.coinId))]
+      .filter(coin => { const p = lastCoinPrice(coin); return force || priceIsOld(p && { day: p.date, at: p.updatedAt }, Date.now(), today); });
+    if (!held.length) return;
+    coinFetch.busy = true; coinFetch.error = '';
+    if (ui.view === 'summary') render();
+    let changed = false;
+    try {
+      for (let i = 0; i < held.length; i += 50) {
+        const part = held.slice(i, i + 50);
+        try {
+          const { prices } = await askCoins(`coins=${part.map(encodeURIComponent).join(',')}`);
+          for (const coin of part) {
+            const myr = prices?.[coin];
+            if (!(Number.isFinite(myr) && myr > 0)) { coinFetch.failed.add(coin); continue; }
+            coinFetch.failed.delete(coin);
+            const id = coinPriceId(coin, today);
+            state.coinPrices = [...state.coinPrices.filter(x => x.id !== id), { id, coin, date: today, myr, updatedAt: Date.now() }];
+            changed = true;
+          }
+        } catch (err) {
+          console.warn('Coin prices not updated', err);
+          coinFetch.error = err.message;
+          part.forEach(coin => coinFetch.failed.add(coin));
+        }
+      }
+    } finally { coinFetch.busy = false; }
+    if (changed) { persist(); if (hasToken()) scheduleSync(); }   // as with gold: if signed out of Drive, the next sync sends it
+    if (ui.view === 'summary') render();
+  }
+
+  function coinHtml(c) {
+    const list = coinPurchases(c.coin), p = lastCoinPrice(c.coin), h = coinSummary(list, p?.myr ?? null), failed = coinFetch.failed.has(c.coin), open = ui.coinsOpen.has(c.coin);
+    const time = p && new Date(p.updatedAt).toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' });
+    const line = (label, value, cls = 'd') => `<span class="${cls}">${label}</span><span class="${cls} num">${value}</span>`;
+    const status = failed ? `<b>Price unavailable.</b> ${p ? `Last saved price: ${coinRm(p.myr)} on ${esc(longDate(p.date))}.` : 'No saved price yet.'}`
+      : p ? `Price from ${p.date === todayISO() ? `today, ${esc(time)}` : esc(longDate(p.date))}` : coinFetch.busy ? 'Getting the price…' : '';
+    return `<div class="card coin"><div class="coin-head"><b>${esc(c.name)}</b><span class="chip-tag">${esc(c.symbol)}</span></div>
+      ${list.length ? `<div class="sum">
+        ${line('Quantity', coinQty(h.qty))}
+        ${line('Average cost', coinRm(h.average))}
+        ${line(failed ? 'Last saved price' : 'Live price', p ? coinRm(p.myr) : '–')}
+        ${line('Paid', rm(h.cost))}
+        ${line('Current value', h.value === null ? '–' : rm(h.value), 'h')}
+        ${line('Gain / loss', h.gain === null ? '–' : gainHtml(h.gain, h.percent), 'h')}</div>
+      ${status ? `<p class="note" role="status" style="margin-top:8px">${status}</p>` : ''}` : '<p class="note">No purchases yet.</p>'}
+      <div class="btn-row">${list.length ? `<button type="button" class="btn" data-action="toggle-coin" data-id="${esc(c.coin)}" aria-expanded="${open}">${open ? 'Hide' : 'Show'} ${list.length} ${list.length === 1 ? 'purchase' : 'purchases'}</button>`
+        : `<button type="button" class="btn" data-action="remove-coin" data-id="${esc(c.coin)}">Remove coin</button>`}
+        <button type="button" class="btn primary" data-action="buy-coin" data-id="${esc(c.coin)}">+ Purchase</button></div>
+      ${open && list.length ? `<div class="list">${list.map(cryptoRow).join('')}</div>` : ''}</div>`;
+  }
+
+  function cryptoHtml() {
+    const older = state.crypto.filter(x => !x.coinId).sort(byNewest), olderCost = sum(older, x => x.cost), cv = older.length ? state.cryptoValue?.value ?? null : null;
+    const coins = [...state.coins].sort((a, b) => a.createdAt - b.createdAt || a.symbol.localeCompare(b.symbol));
+    // The total gain only counts what has a value, so a missing price doesn't look like a loss.
+    const parts = [...coins.map(c => { const h = coinSummary(coinPurchases(c.coin), lastCoinPrice(c.coin)?.myr ?? null); return { name: c.symbol, cost: h.cost, value: h.value }; }).filter(x => x.cost), ...(older.length ? [{ name: 'older purchases', cost: olderCost, value: cv }] : [])];
+    const known = parts.filter(x => x.value !== null), missing = parts.filter(x => x.value === null).map(x => x.name);
+    const value = sum(known, x => x.value), cost = sum(known, x => x.cost), n = state.crypto.length;
+    return `<div class="section-title"><span>Crypto</span>${n && coins.length ? `<button type="button" style="min-height:44px" data-action="refresh-coins" ${coinFetch.busy ? 'disabled' : ''}>${coinFetch.busy ? 'Updating…' : 'Refresh prices'}</button>` : ''}</div>
+      ${n ? `<div class="stats" style="margin-bottom:10px">
+        <div class="stat"><div class="k">Paid</div><div class="v num">${rm(sum(state.crypto, x => x.cost))}</div><div class="s">${n} ${n === 1 ? 'purchase' : 'purchases'}, all years</div></div>
+        <div class="stat"><div class="k">Current value</div><div class="v num">${known.length ? rm(value) : '–'}</div><div class="s num">${known.length ? gainHtml(value - cost, cost ? (value - cost) / cost * 100 : null) : 'No price yet'}</div></div>
+      </div>${known.length && missing.length ? `<p class="note" style="margin:0 4px 12px">Current value and gain don't include ${esc(missing.join(', '))} (no price yet).</p>` : ''}` : ''}
+      ${coins.map(coinHtml).join('')}
+      ${coins.length || older.length ? '<button type="button" class="btn" style="margin-bottom:14px" data-action="add-coin">+ Add a coin</button>' : emptyHtml('🪙', 'Follow any coin you own, such as HBAR, INJ or ETH.', 'add-coin', 'Add your first coin', true)}
+      ${older.length ? `<div class="group-head"><span>Older purchases</span><span class="num">${rm(olderCost)}</span></div>
+        <p class="note" style="margin:0 6px 8px">Tap one to choose its coin and quantity. ${cv === null ? 'Until then, you can enter their value yourself.' : `Value entered by hand: ${rm(cv)}${state.cryptoValue.date ? ` on ${esc(longDate(state.cryptoValue.date))}` : ''}.`}</p>
+        <div class="card list">${older.map(cryptoRow).join('')}</div><button type="button" class="btn" style="margin-bottom:14px" data-action="crypto-value">Update their value</button>` : ''}`;
+  }
+
+  // ---- Add a coin: quick list, or search through the proxy
+  function openCoinSheet() {
+    let timer, asked = 0;
+    const row = c => { const added = state.coins.some(x => x.coin === c.coin); return `<button type="button" class="row" data-action="pick-coin" data-id="${esc(c.coin)}" data-symbol="${esc(c.symbol)}" data-name="${esc(c.name)}">
+      <span class="row-main"><span class="row-title">${esc(c.name)}</span><span class="row-sub">${esc(c.symbol)}${added ? ' · in your list' : ''}</span></span><span class="row-amt" aria-hidden="true">${added ? '›' : '+'}</span></button>`; };
+    openSheet('Add a coin', `
+      <label class="field"><span class="lbl">Search by name or symbol</span><input type="search" name="coinSearch" maxlength="50" placeholder="e.g. Solana or SOL" autocomplete="off" enterkeyhint="search"></label>
+      <p class="field-hint" id="coinStatus" role="status"></p>
+      <div id="coinResults"></div>`, null,
+    { actionsHtml: '<button type="button" class="btn" style="grid-column:1/-1" data-action="close-sheet">Close</button>', onInput: () => {
+      const text = sheetForm.elements.namedItem('coinSearch').value.trim(), turn = ++asked, box = $('#coinResults'), status = $('#coinStatus');
+      clearTimeout(timer);
+      if (text.length < 2) {
+        status.textContent = text ? 'Type at least 2 letters.' : '';
+        box.innerHTML = `<div class="section-title"><span>Quick add</span></div><div class="list">${QUICK_COINS.map(row).join('')}</div>`;
+        return;
+      }
+      status.textContent = 'Searching…';
+      timer = setTimeout(async () => {
+        let found = [], message;
+        try {
+          found = ((await askCoins(`coin-search=${encodeURIComponent(text)}`)).coins || []).filter(c => isCoinId(c?.id) && c.name && c.symbol);
+          message = found.length ? '' : 'No coins found. Check the spelling.';
+        } catch (err) { message = `Couldn't search. ${err.message}`; }
+        if (turn !== asked || !status.isConnected) return;   // something else was typed, or the form was closed
+        status.textContent = message;
+        box.innerHTML = found.length ? `<div class="list">${found.map(c => row({ coin: c.id, symbol: String(c.symbol).toUpperCase(), name: c.name })).join('')}</div>` : '';
+      }, 400);
+    } });
+  }
+  function pickCoin({ id: coin, symbol, name }) {
+    if (!isCoinId(coin)) return;
+    if (!state.coins.some(x => x.coin === coin)) {
+      const id = coinRecId(coin), now = Math.max(Date.now(), (state.deleted[id] || 0) + 1);
+      state.coins.push({ id, coin, symbol: symbol.slice(0, 30), name: name.slice(0, 60), createdAt: now, updatedAt: now });
+      save(); render(); saved(`${name} added`);
+    }
+    openCryptoSheet(null, coin);
   }
 
   /* ================= Gold price ================= */
@@ -2590,8 +2767,8 @@
     return `<button type="button" class="row" data-action="edit-crypto" data-id="${esc(x.id)}">
       <span class="avatar" style="--c:#f59e0b" aria-hidden="true">₿</span>
       <span class="row-main">
-        <span class="row-title">${esc(x.coin || 'Crypto purchase')}</span>
-        <span class="row-sub">${esc(dateLabel(x.date))}</span>
+        <span class="row-title">${x.coinId ? `${coinQty(x.qty)} ` : ''}${esc(x.coin || 'Crypto purchase')}</span>
+        <span class="row-sub">${esc(longDate(x.date))}</span>
       </span>
       <span class="row-amt num">${rm(x.cost)}</span>
     </button>`;
@@ -2845,6 +3022,7 @@
     </div>`;
   }
   const readMonth = fd => `${fd.get('month-y')}-${pad(Number(fd.get('month-m')))}`;
+  const numText = n => n.toLocaleString('en-US', { useGrouping: false, maximumSignificantDigits: 17, maximumFractionDigits: 18 });   // never 1e-7
   const amountValue = v => (v === '' || v == null ? '' : Number(v).toFixed(2));
   const bigAmountHtml = (value, label) => `
     <label class="field big-amount prefix"><span>RM</span>
@@ -2958,34 +3136,45 @@
     }, { onInput: updateCalc, ...(existing ? { deleteAction: 'delete-balance', deleteId: existing.id } : {}) });
   }
 
-  function openCryptoSheet(existing) {
-    const x = existing || { cost: '', coin: '', date: defaultDateForYear() };
+  function openCryptoSheet(existing, coin) {
+    const x = existing || { cost: '', coin: '', coinId: coin, qty: null, date: todayISO() }, c = state.coins.find(v => v.coin === x.coinId);
     const body = `
-      ${bigAmountHtml(x.cost, 'Amount invested in RM')}
-      <p class="field-hint">Amount invested (adds to your cost basis and to that month's saving).</p>
-      <label class="field"><span class="lbl">Coin (optional)</span><input name="coin" maxlength="30" placeholder="e.g. BTC" value="${esc(x.coin)}" autocomplete="off"></label>
-      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>`;
-    openSheet(existing ? 'Edit crypto purchase' : 'New crypto purchase', body, fd => {
-      const cost = round(parseNum(fd.get('amount')), 2);
-      const date = String(fd.get('date') || '');
+      ${bigAmountHtml(x.cost, 'Total paid in RM')}
+      <p class="field-hint">The total you paid, including fees. It counts as saving for that month.</p>
+      ${existing ? `<label class="field"><span class="lbl">Coin</span><select name="coinId">${x.coinId ? '' : `<option value="">${esc(x.coin || 'Not chosen yet')}</option>`}${state.coins.map(v =>
+        `<option value="${esc(v.coin)}" ${v.coin === x.coinId ? 'selected' : ''}>${esc(v.name)} (${esc(v.symbol)})</option>`).join('')}</select></label>
+        ${x.coinId ? '' : '<p class="field-hint">If the coin isn\'t in the list, close this and tap “Add a coin” first.</p>'}` : ''}
+      <label class="field"><span class="lbl">Quantity</span><input name="qty" inputmode="decimal" placeholder="0.00" value="${x.qty === null ? '' : esc(numText(x.qty))}" autocomplete="off"></label>
+      <label class="field"><span class="lbl">Date</span><input type="date" name="date" value="${esc(x.date)}" required></label>
+      <div class="calc num" id="coinCalc" aria-live="polite"></div>`;
+    openSheet(existing ? 'Edit crypto purchase' : `Buy ${c.name}`, body, fd => {
+      const cost = round(parseNum(fd.get('amount')), 2), date = String(fd.get('date') || ''), typed = String(fd.get('qty') || '').trim(), qty = parseNum(typed);
+      const coinId = existing ? String(fd.get('coinId') || '') : coin;
       if (!(cost > 0)) return 'Enter an amount greater than 0.';
+      if (coinId && !(qty > 0)) return 'Enter the quantity you bought.';
+      if (!coinId && typed) return 'Choose the coin for this quantity.';
       if (!isISODate(date)) return 'Pick a date.';
-      const coin = String(fd.get('coin') || '').trim().slice(0, 30);
-      upsert(state.crypto, existing, { cost, date, coin });
+      const symbol = coinId ? state.coins.find(v => v.coin === coinId).symbol : x.coin;
+      upsert(state.crypto, existing, { cost, date, coin: symbol, coinId, qty: coinId ? qty : null });
       save();
       ui.year = yearOf(date); ui.month = monthIdx(date);
       render();
-      saved(`${rm(cost)} crypto`);
-    }, existing ? { deleteAction: 'delete-crypto', deleteId: existing.id } : {});
+      saved(coinId ? `${coinQty(qty)} ${symbol}` : `${rm(cost)} crypto`);
+      refreshCoins();
+    }, { onInput: () => {
+      const f = sheetForm.elements, cost = parseNum(f.namedItem('amount').value), qty = parseNum(f.namedItem('qty').value);
+      $('#coinCalc').innerHTML = `<span>Price per coin</span><b>${cost > 0 && qty > 0 ? coinRm(cost / qty) : '–'}</b>`;
+    }, ...(existing ? { deleteAction: 'delete-crypto', deleteId: existing.id } : {}) });
     if (!existing) focusAmount();
   }
 
+
   function openCryptoValueSheet() {
-    const cost = sum(state.crypto, x => x.cost);
+    const cost = sum(state.crypto.filter(x => !x.coinId), x => x.cost);
     const cur = state.cryptoValue?.value ?? '';
     const body = `
       ${bigAmountHtml(cur, 'Current value in RM')}
-      <p class="field-hint">What all your crypto is worth today. Enter it by hand whenever you check.</p>
+      <p class="field-hint">What your older purchases, without a quantity, are worth today.</p>
       <div class="calc num" id="cvCalc" aria-live="polite"></div>`;
     const updateCalc = () => {
       const v = parseNum(sheetForm.elements.namedItem('amount').value);
@@ -2993,7 +3182,7 @@
       $('#cvCalc').innerHTML = `<span>Cost basis</span><b>${rm(cost)}</b>
         <span class="total">Gain / loss</span><b class="total ${g == null ? '' : signCls(g)}">${g == null ? '–' : srm(g)}</b>`;
     };
-    openSheet('Crypto current value', body, fd => {
+    openSheet('Value of older purchases', body, fd => {
       const value = round(parseNum(fd.get('amount')), 2);
       if (!(value >= 0)) return 'Enter the current value in RM.';
       state.cryptoValue = { value, date: todayISO(), updatedAt: Date.now() };
@@ -3625,6 +3814,7 @@
       setSync('idle');
       syncPhotos();     // in the background, so photos never hold up the entries
       refreshPrice();   // the proxy address or new purchases may have just arrived
+      refreshCoins();
     } catch (err) {
       if (sync.meta !== meta) return;
       console.error('Drive sync failed', err);
@@ -3925,7 +4115,8 @@
 
   function exportCSV() {
     const rows = [['Kind', 'Date', 'Category / Type', 'Description', 'Amount (RM)', 'Making charge (RM)', 'Total (RM)', 'Weight (g)', 'Purity', 'Pure gold (g)', 'Gold tag', 'Market 999 price (RM/g)', 'Market price at purity (RM/g)',
-      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief', 'Receipt photos', 'Relief type']];
+      'Market 916 price (RM/g)', 'Paid per gram (RM/g)', 'Paid minus market (RM/g)', 'Paid minus market (%)', 'Tax relief', 'Receipt photos', 'Relief type', 'Coin quantity', 'Price per coin (RM)']];
+    const coinRow = (row, qty, price) => [...row, ...Array(rows[0].length - 2 - row.length).fill(''), qty, price];
     [...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
       rows.push(['Expense', x.date, catById(x.category).name, x.note, x.amount.toFixed(2), '', x.amount.toFixed(2), ...Array(10).fill(''), x.taxRelief ? 'Yes' : '', photosOf(x.id).length || '', reliefName(x.reliefType, yearOf(x.date))]));
     [...state.gold].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
@@ -3943,9 +4134,15 @@
       rows.push([`${ACCOUNT_TYPES[acc.type].label} balance`, b.month, acc.name, '', b.balance.toFixed(2), '', b.balance.toFixed(2)]);
     });
     [...state.crypto].sort((a, b) => a.date.localeCompare(b.date)).forEach(x =>
-      rows.push(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)]));
-    if (state.cryptoValue?.value != null)
-      rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', '', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
+      rows.push(coinRow(['Crypto purchase', x.date, 'Crypto', x.coin, x.cost.toFixed(2), '', x.cost.toFixed(2)], x.coinId ? numText(x.qty) : '', x.coinId ? numText(Number((x.cost / x.qty).toPrecision(8))) : '')));
+    state.coins.forEach(c => {
+      const p = lastCoinPrice(c.coin), h = coinSummary(coinPurchases(c.coin), p?.myr ?? null);
+      if (h.qty && p) rows.push(coinRow(['Crypto current value', p.date, 'Crypto', c.symbol, h.value.toFixed(2), '', h.value.toFixed(2)], numText(h.qty), numText(p.myr)));
+    });
+    [...state.coinPrices].sort((a, b) => a.date.localeCompare(b.date) || a.coin.localeCompare(b.coin)).forEach(p =>
+      rows.push(coinRow(['Crypto price', p.date, 'Crypto', state.coins.find(c => c.coin === p.coin)?.symbol || p.coin], '', numText(p.myr))));
+    if (state.cryptoValue?.value != null && state.crypto.some(x => !x.coinId))
+      rows.push(['Crypto current value', state.cryptoValue.date || '', 'Crypto', 'Older purchases', state.cryptoValue.value.toFixed(2), '', state.cryptoValue.value.toFixed(2)]);
     // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
     state.bills.forEach(b => rows.push(['Recurring bill', '', catById(b.category).name, `${b.name}: RM ${b.amount.toFixed(2)}, due on day ${b.day} of each month${b.reliefType ? `, tax relief: ${reliefName(b.reliefType)}` : ''}`]));
@@ -3997,7 +4194,7 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.marital,
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.marital,
           ...next.reliefs].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (raw.settings) next.settings.updatedAt = now;
@@ -4135,7 +4332,18 @@
         tombstone(id); save(); sheet.close(); render(); toast('Account deleted');
         break;
       }
-      case 'add-crypto': openCryptoSheet(); break;
+      case 'add-coin': openCoinSheet(); break;
+      case 'pick-coin': pickCoin(el.dataset); break;
+      case 'buy-coin': if (state.coins.some(c => c.coin === id)) openCryptoSheet(null, id); break;
+      case 'toggle-coin': if (!ui.coinsOpen.delete(id)) ui.coinsOpen.add(id); render(); break;
+      case 'refresh-coins': refreshCoins(true).then(() => toast(coinFetch.error ? `Price unavailable. ${coinFetch.error}` : 'Prices updated just now', !!coinFetch.error)); break;
+      case 'remove-coin':
+        if (!coinPurchases(id).length && confirm('Remove this coin from your list?')) {
+          state.coins = state.coins.filter(c => c.coin !== id);
+          state.coinPrices = state.coinPrices.filter(p => p.coin !== id);
+          tombstone(coinRecId(id)); save(); render(); toast('Coin removed');
+        }
+        break;
       case 'edit-crypto': { const x = state.crypto.find(v => v.id === id); if (x) openCryptoSheet(x); break; }
       case 'crypto-value': openCryptoValueSheet(); break;
       case 'delete-income':
@@ -4201,7 +4409,7 @@
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals,
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.coins, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals,
             ...state.marital, ...state.reliefs].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
@@ -4379,10 +4587,11 @@
   render();
   initGoogle();
   refreshPrice();
+  refreshCoins();
   checkForUpdate();
   showWelcomeOnce();
   // Look for a newer price and a new version when the app comes back, or while it stays open.
-  const whenVisible = () => { if (document.visibilityState === 'visible') { refreshPrice(); checkForUpdate(); } };
+  const whenVisible = () => { if (document.visibilityState === 'visible') { refreshPrice(); refreshCoins(); checkForUpdate(); } };
   document.addEventListener('visibilitychange', whenVisible);
   window.addEventListener('pageshow', e => { if (e.persisted) whenVisible(); });   // brought back from memory
   setInterval(whenVisible, 30 * 60_000);
