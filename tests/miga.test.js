@@ -9,15 +9,16 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const begin = html.indexOf('  /* ================= Constants');
 const end = html.indexOf('  function load()');
 if (begin < 0 || end < begin) throw new Error('State code not found in index.html');
-const { normalize, merge, migaPrices, migaSummary, migaOversold } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, migaPrices, migaSummary, migaOversold };`)();
+const { normalize, merge, migaPrices, migaSummary, migaOversold, goldOverview } = new Function(`${html.slice(begin, end)}\nreturn { normalize, merge, migaPrices, migaSummary, migaOversold, goldOverview };`)();
 
 let failed = 0;
 function t(name, fn) {
   try { fn(); console.log(`PASS ${name}`); } catch (err) { failed++; console.log(`FAIL ${name}\n     ${err.message}`); }
 }
-const buy = extra => ({ id: 'b1', type: 'buy', date: '2027-01-02', grams: 2.5, price: 520, total: 1300, createdAt: 10, updatedAt: 10, ...extra });
+const buy = extra => ({ id: 'b1', account: 'miga', type: 'buy', date: '2027-01-02', grams: 2.5, price: 520, total: 1300, createdAt: 10, updatedAt: 10, ...extra });
 const sale = extra => buy({ id: 's1', type: 'sell', date: '2027-01-05', grams: 1, price: 480, total: 480, ...extra });
 const old = extra => ({ account: 'miga-i', grams: 2.5, buy: 505.28, sell: 472.72, paid: 1300, at: '2027-01-02T09:30', updatedAt: 10, ...extra });
+const round = n => Math.round(n * 100) / 100;
 const both = (a, b) => [merge(a, b), merge(b, a)];
 const ids = s => s.migaTrades.map(x => x.id).sort();
 
@@ -73,6 +74,30 @@ t('the newest name syncs, and an older version without one does not reset it', (
   for (const m of both(named('Public Gold', 5), named('Maybank MIGA-i', 8))) assert.deepStrictEqual(m.goldAccountName, { name: 'Maybank MIGA-i', updatedAt: 8 });
   for (const m of both(named('Public Gold', 5), normalize({}))) assert.strictEqual(m.goldAccountName.name, 'Public Gold');
   for (const m of both(named('Public Gold', 5), named('Digital gold', 9))) assert.strictEqual(m.goldAccountName.name, 'Digital gold');
+});
+
+const acc = extra => ({ id: 'd1', name: 'Public Gold', buyAbove: 30, sellBelow: 20, createdAt: 5, updatedAt: 5, ...extra });
+t('the overview adds every digital account and all physical gold', () => {
+  const piece = (id, purity, weight, price, making) => ({ id, date: '2026-05-01', type: 'bar', purity, weight, price, making });
+  const s = normalize({ migaTrades: [buy({ grams: 2, total: 1000 }), buy({ id: 'b2', account: 'd1', grams: 1, total: 400 })], digitalAccounts: [acc()],
+    gold: [piece('g1', '999', 1, 500, 0), piece('g2', '916', 10, 4000, 100), piece('g3', '375', 2, 500, 50)] });
+  const o = goldOverview(s, 508.08);   // sell prices 500 and 488.08
+  assert.deepStrictEqual([o.digital.value, o.digital.paid, o.digital.gain], [1488.08, 1400, 88.08]);
+  assert.deepStrictEqual([o.physical.value, o.physical.paid, o.physical.gain], [round(508.08 * (1 + 9.16 + 0.75)), 5150, round(508.08 * 10.91 - 5150)]);
+  assert.strictEqual(o.total, round(o.digital.value + o.physical.value));
+  const none = goldOverview(s, null);
+  assert.deepStrictEqual([none.total, none.digital.value, none.physical.gain, none.physical.paid], [null, null, null, 5150]);
+  assert.deepStrictEqual(goldOverview(normalize({}), 500).total, 0);
+});
+t('added accounts sync with their entries, and deleting one removes them', () => {
+  const s = normalize({ digitalAccounts: [acc()], migaTrades: [buy(), buy({ id: 'b2', account: 'd1' })] });
+  for (const m of both(s, normalize({}))) assert.deepStrictEqual([m.digitalAccounts, ids(m)], [[acc()], ['b1', 'b2']]);
+  for (const m of both(s, normalize({ deleted: { d1: 9 } }))) assert.deepStrictEqual([m.digitalAccounts, ids(m)], [[], ['b1']]);
+});
+t('a device on an older version does not move entries or lose prices', () => {
+  const s = normalize({ digitalAccounts: [acc()], migaTrades: [buy({ account: 'd1' })], goldAccountName: { name: 'A', buyAbove: 1, sellBelow: 2, updatedAt: 5 } });
+  const older = normalize({ migaTrades: [buy({ account: undefined })], goldAccountName: { name: 'A', updatedAt: 5 } });
+  for (const m of both(s, older)) assert.deepStrictEqual([m.migaTrades[0].account, m.goldAccountName.sellBelow], ['d1', 2]);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nAll passed');
