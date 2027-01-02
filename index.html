@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a1228">
+<meta name="theme-color" content="#0a1530">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,33 +14,49 @@
 <link rel="icon" href="icon.png?v=2" type="image/png">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2">
 <script src="https://accounts.google.com/gsi/client" async id="gis"></script>
-<script>
-  // Theme and text size are kept on each device. Set them before anything is drawn, to avoid a flash.
-  (() => {
-    let d = {};
-    try { d = JSON.parse(localStorage.getItem('expense-gold-tracker/display')) || {}; } catch { /* use the defaults */ }
-    const root = document.documentElement;
-    root.dataset.theme = d.theme === 'light' ? 'light' : 'dark';
-    root.toggleAttribute('data-large', d.large === true);
-    document.querySelector('meta[name="theme-color"]').content = d.theme === 'light' ? '#f4f6fb' : '#0a1228';
-  })();
-</script>
 <style>
-  /* Colours follow the wallet icon: coin gold on dark navy. Light mode is chosen in Settings. */
+  /* ================= Theme =================
+     Every colour in the app is set here: the light (pink) theme first, then the dark (blue) one.
+     Nothing below this block or in the script uses its own colours, except the white paper of the PDF and photos. */
   :root {
-    --bg: #f4f6fb;
+    --bg: #fff5f8;
     --surface: #ffffff;
-    --surface-2: #e9edf6;
-    --text: #101b38;
-    --muted: #56658a;
-    --border: #d9e0ee;
-    --gold: #946000;
-    --gold-soft: #fff3d1;
-    --gold-ink: #1f1300;
-    --coin: #ffc83d;
-    --btn: #14234d;
+    --surface-2: #fbe3ec;
+    --text: #2b1220;
+    --muted: #775365;
+    --border: #f0cfdc;
+    --accent: #be185d;
+    --accent-soft: #fde6ef;
+    --btn: #be185d;
     --btn-ink: #ffffff;
-    --danger: #c81e1e;
+    /* Status: loss or error, gain or done, warning. The -fill ones are for bars and dots. */
+    --danger: #b42318;
+    --ok: #146c34;
+    --ok-fill: #15803d;
+    --warn: #a34a07;
+    --warn-fill: #b86e00;
+    /* Highlight cards. Gold, green and red mean gold value, money left and money short, so both themes share them. */
+    --hero: linear-gradient(135deg, #a8326a, #5f1238);
+    --hero-main: linear-gradient(135deg, #d11d6b, #8f1450);
+    --hero-gold: linear-gradient(135deg, #ffd766, #f0b429 60%, #c98a14);
+    --hero-gold-total: linear-gradient(135deg, #ffd75e, #f5b301);
+    --hero-green: linear-gradient(135deg, #15803d, #14532d);
+    --hero-red: linear-gradient(135deg, #b91c1c, #7f1d1d);
+    --hero-ink: #ffffff;
+    --gold-ink: #1f1300;
+    --toast: #4a1030;
+    --toast-ink: #ffffff;
+    --toast-border: #f472a8;
+    --backdrop: rgba(43, 10, 26, .5);
+    --photo-button: rgba(2, 6, 23, .75);
+    --shadow: rgba(95, 18, 56, .28);
+    --shadow-soft: rgba(95, 18, 56, .16);
+    /* Categories and account types. Each is named after the colour saved with the entry, so saved data never changes. */
+    --chart-f97316: #f24710; --chart-22c55e: #3f900d; --chart-3b82f6: #6178f5; --chart-f43f5e: #ee0f84;
+    --chart-6366f1: #5614a6; --chart-eab308: #9d703c; --chart-ec4899: #9f0189; --chart-14b8a6: #269196;
+    --chart-ef4444: #af101e; --chart-a855f7: #8826f1; --chart-d946ef: #d912f3; --chart-0ea5e9: #125cae;
+    --chart-64748b: #444754; --chart-84cc16: #27550b; --chart-8b5cf6: #8b5ea8; --chart-06b6d4: #2c6d7c;
+    --chart-f59e0b: #7d4a1e; --chart-10b981: #287540; --chart-1d4ed8: #1d4ed8; --chart-16a34a: #15803d;
     --radius: 18px;
     --tap: 52px;
     --tabbar: 68px;
@@ -50,17 +66,33 @@
     color-scheme: light;
   }
   :root[data-theme="dark"] {
-    --bg: #0a1228;
-    --surface: #121d3a;
-    --surface-2: #1c2a52;
-    --text: #eaf0fb;
-    --muted: #a3b3d1;
-    --border: #2b3b68;
-    --gold: #ffc83d;
-    --gold-soft: #2f2912;
-    --btn: #ffc83d;
-    --btn-ink: #1f1300;
-    --danger: #ff8080;
+    --bg: #0a1530;
+    --surface: #132348;
+    --surface-2: #1e3264;
+    --text: #f2f6ff;
+    --muted: #a9bbdf;
+    --border: #2b427c;
+    --accent: #6cb0ff;
+    --accent-soft: #1b3a70;
+    --btn: #5aa5ff;
+    --btn-ink: #04122e;
+    --danger: #ff8a8a;
+    --ok: #4ade80;
+    --ok-fill: #22c55e;
+    --warn: #fbbf24;
+    --warn-fill: #f59e0b;
+    --hero: linear-gradient(135deg, #2a4a9c, #14265a);
+    --hero-main: linear-gradient(135deg, #2563eb, #1e3a8a);
+    --toast: #1e3264;
+    --toast-border: #6cb0ff;
+    --backdrop: rgba(2, 6, 23, .6);
+    --shadow: rgba(0, 0, 0, .4);
+    --shadow-soft: rgba(0, 0, 0, .25);
+    --chart-f97316: #c5780c; --chart-22c55e: #109b1f; --chart-3b82f6: #92b0f3; --chart-f43f5e: #ff1955;
+    --chart-6366f1: #6c71fd; --chart-eab308: #f3e31c; --chart-ec4899: #b66899; --chart-14b8a6: #48d3a0;
+    --chart-ef4444: #ffa290; --chart-a855f7: #c73df6; --chart-d946ef: #ff8bfc; --chart-0ea5e9: #408ca1;
+    --chart-64748b: #d8e7f2; --chart-84cc16: #66fd61; --chart-8b5cf6: #b681f0; --chart-06b6d4: #05dbfe;
+    --chart-f59e0b: #d8aa20; --chart-10b981: #79a678; --chart-1d4ed8: #6f9bff; --chart-16a34a: #22c55e;
     color-scheme: dark;
   }
   :root[data-large] { --fs: 1.25; }
@@ -109,15 +141,15 @@
     border-radius: var(--radius); padding: 18px; margin-bottom: 14px;
   }
   .hero {
-    background: linear-gradient(135deg, #263c7d, #101b3a);
-    color: #f8fafc; border: 0;
+    background: var(--hero);
+    color: var(--hero-ink); border: 0;
   }
-  .hero.gold { background: linear-gradient(135deg, #ffd766, #f0b429 60%, #c98a14); color: var(--gold-ink); }
-  .hero.miga, .hero.blue { background: linear-gradient(135deg, #2563eb, #1e3a8a); color: #fff; }
+  .hero.gold { background: var(--hero-gold); color: var(--gold-ink); }
+  .hero.miga, .hero.blue { background: var(--hero-main); color: var(--hero-ink); }
   .hero.miga { margin-bottom: 10px; }
-  .hero.green { background: linear-gradient(135deg, #15803d, #14532d); color: #fff; }
-  .hero.red { background: linear-gradient(135deg, #b91c1c, #7f1d1d); color: #fff; }
-  .hero:is(.blue, .green, .red) :is(.label, .sub) { opacity: 1; }   /* small white text stays easy to read */
+  .hero.green { background: var(--hero-green); color: var(--hero-ink); }
+  .hero.red { background: var(--hero-red); color: var(--hero-ink); }
+  .hero:not(.gold) :is(.label, .sub) { opacity: 1; }   /* small white text stays easy to read */
   .hero.miga { padding: 14px 16px; }
   .hero.miga .value, :root[data-large] .hero.miga .value { font-size: calc(22px * var(--fs)); }
   .gold-group { font-size: calc(19px * var(--fs)); margin: 28px 4px 4px; padding-top: 14px; border-top: 1px solid var(--border); }
@@ -126,7 +158,7 @@
   .gold-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
   .gold-overview .all { grid-column: 1 / -1; }
   /* Amounts shrink to fit their block, so a number never breaks in two. */
-  .gold-overview .all { background: linear-gradient(135deg, #ffd75e, #f5b301) border-box; border-color: transparent; border-radius: var(--radius); color: #1a1200; }
+  .gold-overview .all { background: var(--hero-gold-total) border-box; border-color: transparent; border-radius: var(--radius); color: var(--gold-ink); }
   .gold-overview .all .k { color: inherit; }
   .gold-overview .stat { container-type: inline-size; }
   .gold-overview .stat .v { font-size: min(calc(20px * var(--fs)), 13cqi); overflow-wrap: anywhere; }
@@ -145,7 +177,7 @@
     color: var(--muted); margin: 22px 4px 8px; display: flex; justify-content: space-between; align-items: center;
   }
   .section-title button {
-    border: 0; background: none; color: var(--gold); font-weight: 700; text-transform: none;
+    border: 0; background: none; color: var(--accent); font-weight: 700; text-transform: none;
     letter-spacing: 0; font-size: calc(14px * var(--fs)); min-height: 36px; padding: 0 4px;
   }
   /* Shown as typed, not in capitals. */
@@ -153,7 +185,7 @@
   .gold-name span { min-width: 0; overflow-wrap: anywhere; }
   .gold-name button { flex: none; display: grid; place-items: center; width: 44px; height: 44px; }
   .section-title .fold { min-height: 44px; flex: 1; text-align: left; padding: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }
-  .section-title .fold span { color: var(--gold); font-size: 1.6em; line-height: 1; vertical-align: -0.12em; }
+  .section-title .fold span { color: var(--accent); font-size: 1.6em; line-height: 1; vertical-align: -0.12em; }
 
   .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
@@ -178,7 +210,7 @@
   /* ---------- Monthly chart ---------- */
   .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; align-items: end; height: 110px; }
   .months .col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
-  .months .b { width: 100%; max-width: 22px; background: var(--gold); border-radius: 5px 5px 2px 2px; min-height: 2px; opacity: .9; }
+  .months .b { width: 100%; max-width: 22px; background: var(--accent); border-radius: 5px 5px 2px 2px; min-height: 2px; opacity: .9; }
   .months .b.zero { background: var(--surface-2); }
   .months .m { font-size: calc(11px * var(--fs)); color: var(--muted); }
 
@@ -196,9 +228,9 @@
   .row + .row { border-top: 1px solid var(--border); border-radius: 0; }
   .avatar {
     flex: none; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
-    font-size: calc(20px * var(--fs)); background: color-mix(in srgb, var(--c, #94a3b8) 18%, transparent);
+    font-size: calc(20px * var(--fs)); background: color-mix(in srgb, var(--c, var(--muted)) 18%, transparent);
   }
-  .avatar.goldav { background: var(--gold-soft); color: var(--gold); font-weight: 800; font-size: calc(13px * var(--fs)); }
+  .avatar.goldav { background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: calc(13px * var(--fs)); }
   .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .row-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row-sub { font-size: calc(13px * var(--fs)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -233,7 +265,7 @@
     height: 60px; padding: 0 22px 0 18px; border-radius: 999px; border: 0;
     background: var(--btn); color: var(--btn-ink); font-weight: 700; font-size: calc(17px * var(--fs));
     display: flex; align-items: center; gap: 8px;
-    box-shadow: 0 10px 24px rgba(15, 23, 42, .3);
+    box-shadow: 0 10px 24px var(--shadow);
   }
   .fab svg { width: 24px; height: 24px; }
   .fab:active { transform: scale(.96); }
@@ -259,7 +291,7 @@
     font-size: calc(12px * var(--fs)); font-weight: 600;
   }
   .tabbar button svg { width: 26px; height: 26px; }
-  .tabbar button[aria-current="page"] { color: var(--gold); }
+  .tabbar button[aria-current="page"] { color: var(--accent); }
 
   /* ---------- Bottom sheet ---------- */
   dialog.sheet {
@@ -268,7 +300,7 @@
     background: var(--surface); color: var(--text);
   }
   dialog.sheet[open] { animation: up .22s cubic-bezier(.2, .8, .2, 1); }
-  dialog.sheet::backdrop { background: rgba(2, 6, 23, .5); }
+  dialog.sheet::backdrop { background: var(--backdrop); }
   @keyframes up { from { transform: translateY(40px); opacity: .4; } }
   @media (min-width: 640px) { dialog.sheet { margin: auto; border-radius: 24px; } }
   .sheet form { padding: 8px 18px calc(18px + var(--safe-b)); }
@@ -289,7 +321,7 @@
     background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%;
     background-size: 6px 6px; background-repeat: no-repeat; padding-right: 36px;
   }
-  .field input:focus, .field select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 25%, transparent); }
+  .field input:focus, .field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
   .prefix { position: relative; }
   .prefix > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-weight: 600; pointer-events: none; }
   .prefix > input { padding-left: 46px; }
@@ -308,8 +340,8 @@
     display: inline-flex; align-items: center; gap: 6px; min-height: 46px; padding: 0 14px;
     border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-weight: 600; font-size: calc(15px * var(--fs));
   }
-  .chip input:checked + span { background: var(--gold-soft); border-color: var(--gold); color: var(--text); box-shadow: inset 0 0 0 1px var(--gold); }
-  .chip input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .chip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+  .chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* Category icons: a little larger than the text so they stay clear at small sizes. */
   .cat-icon { font-size: calc(19px * var(--fs)); line-height: 1; width: 22px; text-align: center; flex: none; }
 
@@ -317,18 +349,18 @@
   .seg label { position: relative; }
   .seg input { position: absolute; opacity: 0; pointer-events: none; }
   .seg span { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 46px; border-radius: 10px; font-weight: 650; color: var(--muted); }
-  .seg input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
-  .seg input:focus-visible + span { outline: 2px solid var(--gold); }
+  .seg input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px var(--shadow-soft); }
+  .seg input:focus-visible + span { outline: 2px solid var(--accent); }
   .seg.three { grid-template-columns: repeat(3, 1fr); }
   .seg.metric { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
   .seg.metric span { min-height: 40px; font-size: calc(13px * var(--fs)); }
 
   .calc {
-    margin-top: 16px; background: var(--gold-soft); border-radius: 14px; padding: 12px 14px;
+    margin-top: 16px; background: var(--accent-soft); border-radius: 14px; padding: 12px 14px;
     display: grid; grid-template-columns: 1fr auto; gap: 4px 0; font-size: calc(14px * var(--fs));
   }
   .calc b { text-align: right; padding-left: 12px; }
-  .calc .total { font-size: calc(16px * var(--fs)); border-top: 1px solid color-mix(in srgb, var(--gold) 30%, transparent); padding-top: 6px; margin-top: 2px; }
+  .calc .total { font-size: calc(16px * var(--fs)); border-top: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); padding-top: 6px; margin-top: 2px; }
   .form-error { color: var(--danger); font-weight: 600; font-size: calc(14px * var(--fs)); margin: 12px 2px 0; }
   .sheet-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 20px; }
   .sheet-actions.single { grid-template-columns: 1fr; }
@@ -336,8 +368,8 @@
   .toast {
     position: fixed; left: 50%; z-index: 50; bottom: calc(var(--tabbar) + var(--safe-b) + 90px);
     transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
-    background: #0a1228; color: #fff; border: 1px solid var(--coin); padding: 12px 18px; border-radius: 12px; font-weight: 600; font-size: calc(15px * var(--fs));
-    transition: .2s; max-width: calc(100% - 32px); overflow-wrap: anywhere; box-shadow: 0 8px 20px rgba(0, 0, 0, .25);
+    background: var(--toast); color: var(--toast-ink); border: 1px solid var(--toast-border); padding: 12px 18px; border-radius: 12px; font-weight: 600; font-size: calc(15px * var(--fs));
+    transition: .2s; max-width: calc(100% - 32px); overflow-wrap: anywhere; box-shadow: 0 8px 20px var(--shadow);
   }
   .toast.show { opacity: 1; transform: translateX(-50%); }
 
@@ -354,8 +386,8 @@
   .account { font-weight: 700; font-size: calc(17px * var(--fs)); word-break: break-all; margin-top: -6px; }
   .sync-line { display: flex; align-items: center; gap: 8px; font-size: calc(14px * var(--fs)); color: var(--muted); }
   .sync-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-  .sync-dot.ok { background: #16a34a; }
-  .sync-dot.busy { background: var(--gold); }
+  .sync-dot.ok { background: var(--ok-fill); }
+  .sync-dot.busy { background: var(--accent); }
   .sync-dot.warn { background: var(--danger); }
   .btn:disabled { opacity: .55; }
 
@@ -370,15 +402,15 @@
   .scan-status { font-weight: 650; }
   .spinner {
     width: 34px; height: 34px; border-radius: 50%;
-    border: 4px solid var(--surface-2); border-top-color: var(--gold); animation: spin .8s linear infinite;
+    border: 4px solid var(--surface-2); border-top-color: var(--accent); animation: spin .8s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
-  .scan-note { background: var(--gold-soft); border-radius: 14px; padding: 12px 14px; font-size: calc(14px * var(--fs)); margin-top: 4px; }
+  .scan-note { background: var(--accent-soft); border-radius: 14px; padding: 12px 14px; font-size: calc(14px * var(--fs)); margin-top: 4px; }
   .scan-note > b { display: block; margin-bottom: 6px; }
   .scan-note ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
   .scan-note .miss { color: var(--danger); font-weight: 600; }
-  .scan-details summary { min-height: 44px; display: flex; align-items: center; color: var(--gold); font-weight: 650; cursor: pointer; }
+  .scan-details summary { min-height: 44px; display: flex; align-items: center; color: var(--accent); font-weight: 650; cursor: pointer; }
   .scan-details img { display: block; width: 100%; border-radius: 12px; border: 1px solid var(--border); }
   .scan-details pre {
     white-space: pre-wrap; word-break: break-word; font-size: calc(12px * var(--fs)); line-height: 1.4; margin: 10px 0 0;
@@ -400,8 +432,7 @@
   .assets .total { font-weight: 800; font-size: calc(28px * var(--fs)); overflow-wrap: anywhere; }
   .assets .sum { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 12px; }
   .assets .sum .hint { padding-left: 0; margin-bottom: 5px; }
-  .up { color: #16a34a; }
-  :root[data-theme="dark"] .up { color: #4ade80; }
+  .up { color: var(--ok); }
   .down { color: var(--danger); }
   .chart-head { display: flex; justify-content: space-between; align-items: baseline; font-size: calc(14px * var(--fs)); color: var(--muted); margin-bottom: 8px; }
   .chart-head b { color: var(--text); }
@@ -410,7 +441,7 @@
   .tcol:active { background: var(--surface-2); }
   .tcol .plot { position: relative; display: block; width: 100%; }
   .tcol .zero { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
-  .tcol .tb { position: absolute; left: 50%; transform: translateX(-50%); width: 72%; max-width: 22px; background: var(--gold); border-radius: 4px 4px 0 0; opacity: .45; }
+  .tcol .tb { position: absolute; left: 50%; transform: translateX(-50%); width: 72%; max-width: 22px; background: var(--accent); border-radius: 4px 4px 0 0; opacity: .45; }
   .tcol .tb.neg { background: var(--danger); border-radius: 0 0 4px 4px; }
   .tcol.sel .tb { opacity: 1; }
   .tcol .m { font-size: calc(11px * var(--fs)); color: var(--muted); }
@@ -418,8 +449,7 @@
   .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
   .acct-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 12px 6px; font-size: calc(14px * var(--fs)); font-weight: 700; border-bottom: 1px solid var(--border); }
   .acct-head small { display: block; font-size: calc(12px * var(--fs)); font-weight: 500; color: var(--muted); }
-  .acct-head small.up { color: #16a34a; }
-  :root[data-theme="dark"] .acct-head small.up { color: #4ade80; }
+  .acct-head small.up { color: var(--ok); }
   .acct-head small.down { color: var(--danger); }
   .acct-head > :last-child { text-align: right; }
   .acct-row { display: flex; align-items: center; }
@@ -427,7 +457,7 @@
   .acct-row .row { flex: 1; min-width: 0; }
   .acct-edit { flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: calc(18px * var(--fs)); }
   .acct-edit:active { background: var(--surface-2); }
-  .chip-tag.saving { background: var(--gold-soft); color: var(--gold); }
+  .chip-tag.saving { background: var(--accent-soft); color: var(--accent); }
 
   /* ---------- Coins ---------- */
   .coin-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; margin-bottom: 10px; }
@@ -447,7 +477,7 @@
   .month-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; margin: 10px 0; padding: 10px 16px; text-align: left;
     border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
   .month-head:active { background: var(--surface-2); }
-  .month-head .arrow { flex: none; width: 10px; height: 10px; border: solid var(--gold); border-width: 0 3px 3px 0; transform: rotate(-45deg); transition: transform .15s; }
+  .month-head .arrow { flex: none; width: 10px; height: 10px; border: solid var(--accent); border-width: 0 3px 3px 0; transform: rotate(-45deg); transition: transform .15s; }
   .month-head[aria-expanded="true"] .arrow { transform: rotate(45deg); }
   .month-head .what { flex: 1; min-width: 0; }
   .month-head b { display: block; font-size: calc(17px * var(--fs)); }
@@ -482,7 +512,7 @@
   .step { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 76px; margin-top: 10px; padding: 12px 14px; text-align: left;
     border: 1px solid var(--border); border-radius: 16px; background: var(--bg); }
   .step:active { background: var(--surface-2); }
-  .step .no { flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--coin); color: var(--gold-ink); font-weight: 800; font-size: calc(18px * var(--fs)); }
+  .step .no { flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; background: var(--btn); color: var(--btn-ink); font-weight: 800; font-size: calc(18px * var(--fs)); }
   .step b { display: block; font-size: calc(17px * var(--fs)); }
   .step small { font-size: calc(14px * var(--fs)); color: var(--muted); }
 
@@ -490,12 +520,12 @@
   .topbar { flex-wrap: wrap; }
   .update-banner {
     flex: 1 0 100%; min-height: 60px; padding: 12px 16px; border: 0; border-radius: 14px;
-    background: var(--coin); color: var(--gold-ink); font-size: calc(18px * var(--fs)); font-weight: 700; line-height: 1.3;
+    background: var(--btn); color: var(--btn-ink); font-size: calc(18px * var(--fs)); font-weight: 700; line-height: 1.3;
   }
   .update-banner[hidden] { display: none; }
   .btn.large { min-height: 60px; font-size: calc(18px * var(--fs)); }
   .note.large { font-size: calc(17px * var(--fs)); }
-  .toast.large { width: max-content; font-size: calc(20px * var(--fs)); padding: 18px 22px; text-align: center; border: 2px solid var(--gold); }
+  .toast.large { width: max-content; font-size: calc(20px * var(--fs)); padding: 18px 22px; text-align: center; border: 2px solid var(--toast-border); }
 
   /* ---------- Today's gold price ---------- */
   .price-card { padding: 12px 14px; }
@@ -513,8 +543,7 @@
   .mkt > b { text-align: right; }
   .mkt .wide { grid-column: 1 / -1; }
   .mkt .over { color: var(--danger); font-weight: 700; }
-  .mkt .under { color: #15803d; font-weight: 700; }
-  :root[data-theme="dark"] .mkt .under { color: #4ade80; }
+  .mkt .under { color: var(--ok); font-weight: 700; }
   .mkt .btn { min-height: 44px; width: auto; padding: 0 16px; }
 
   /* ---------- Budgets, goal, search and tax relief ---------- */
@@ -524,31 +553,28 @@
   .prog .line b { overflow-wrap: anywhere; }
   .prog .line span { white-space: nowrap; }
   .prog .bar { height: 12px; margin: 8px 0 6px; }
-  .prog .bar > span { background: #16a34a; }
-  .prog.amber .bar > span { background: #f59e0b; }
+  .prog .bar > span { background: var(--ok-fill); }
+  .prog.amber .bar > span { background: var(--warn-fill); }
   .prog.red .bar > span { background: var(--danger); }
   .prog .msg { font-size: calc(14px * var(--fs)); color: var(--muted); }
-  .prog.amber .msg { color: #b45309; font-weight: 650; }
+  .prog.amber .msg { color: var(--warn); font-weight: 650; }
   .prog.red .msg { color: var(--danger); font-weight: 650; }
-  :root[data-theme="dark"] .prog.amber .msg { color: #fbbf24; }
   .search .field { margin-top: 0; }
   .search .field input { background-color: var(--surface); }
   .search details { margin-bottom: 14px; }
-  .search summary { min-height: 48px; display: flex; align-items: center; padding: 0 4px; color: var(--gold); font-weight: 650; cursor: pointer; }
+  .search summary { min-height: 48px; display: flex; align-items: center; padding: 0 4px; color: var(--accent); font-weight: 650; cursor: pointer; }
   .search details .field { margin-bottom: 10px; }
   .link-row { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius); margin-bottom: 14px; }
   .budget-field { display: grid; grid-template-columns: 1fr 150px; gap: 12px; align-items: center; margin-top: 10px; font-weight: 600; }
 
   /* ---------- Trend, recurring bills and reminders ---------- */
-  .amber-text { color: #b45309; font-weight: 700; }
-  :root[data-theme="dark"] .amber-text { color: #fbbf24; }
+  .amber-text { color: var(--warn); font-weight: 700; }
   .trend-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 10px 0; }
   .trend-row + .trend-row { border-top: 1px solid var(--border); }
   .trend-row > :nth-child(even) { text-align: right; }
   .trend-row small { font-size: calc(14px * var(--fs)); color: var(--muted); }
-  .trend-row small.amber-text { color: #b45309; }
-  :root[data-theme="dark"] .trend-row small.amber-text { color: #fbbf24; }
-  .due-card { border-color: var(--gold); padding: 14px 16px; }
+  .trend-row small.amber-text { color: var(--warn); }
+  .due-card { border-color: var(--accent); padding: 14px 16px; }
   .due-card h2 { font-size: calc(18px * var(--fs)); margin: 0 0 4px; }
   .due + .due { border-top: 1px solid var(--border); }
   .due { padding: 10px 0; }
@@ -563,7 +589,7 @@
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .photo .cap { display: block; font-size: calc(13px * var(--fs)); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .photo .cap b { display: block; overflow: hidden; text-overflow: ellipsis; }
-  .photo .x { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; border: 0; border-radius: 999px; background: rgba(2, 6, 23, .75); color: #fff; font-size: calc(18px * var(--fs)); }
+  .photo .x { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; border: 0; border-radius: 999px; background: var(--photo-button); color: var(--hero-ink); font-size: calc(18px * var(--fs)); }
   .photo-full { overflow: auto; max-height: 65vh; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); display: grid; place-items: center; min-height: 160px; }
   .photo-full img { display: block; width: 100%; cursor: zoom-in; }
   .photo-full.zoom { display: block; }
@@ -581,7 +607,7 @@
   .sp-item .field { margin-top: 0; }
   .sp-item .chip > span { min-height: 44px; font-size: calc(14px * var(--fs)); }
   .sp-check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; font-size: calc(15px * var(--fs)); }
-  .sp-check input { width: 22px; height: 22px; accent-color: var(--gold); }
+  .sp-check input { width: 22px; height: 22px; accent-color: var(--accent); }
   .settle { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; }
   .settle + .settle { border-top: 1px solid var(--border); }
   .settle span { min-width: 0; overflow-wrap: anywhere; }
@@ -599,6 +625,17 @@
   :root[data-large] :is(.prog .line, .due .line, .chart-head) { flex-wrap: wrap; }
   :root[data-large] .month-switch span { min-width: 0; padding: 0 6px; }
 </style>
+<script>
+  // Theme and text size are kept on each device. Set them before anything is drawn, to avoid a flash.
+  (() => {
+    let d = {};
+    try { d = JSON.parse(localStorage.getItem('expense-gold-tracker/display')) || {}; } catch { /* use the defaults */ }
+    const root = document.documentElement;
+    root.dataset.theme = d.theme === 'light' ? 'light' : 'dark';
+    root.toggleAttribute('data-large', d.large === true);
+    document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
+  })();
+</script>
 </head>
 <body>
 
@@ -782,6 +819,8 @@
   // Default categories added after v1. Saved data that predates them gets them too (see normalize).
   const ADDED_CATEGORY_IDS = ['fuel', 'toll', 'tickets', 'swimming'];
   const EXTRA_COLORS = ['#0ea5e9', '#84cc16', '#f43f5e', '#8b5cf6', '#06b6d4', '#d946ef', '#f59e0b', '#10b981'];
+  // The colour saved with a category, as the current theme shows it (see Theme in the styles).
+  const chartColor = hex => `var(--chart-${hex.slice(1).toLowerCase()}, ${hex})`;
   const MONTHS = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString('en-MY', { month: 'short' }));
 
   /* ================= Helpers ================= */
@@ -1815,7 +1854,7 @@
     const label = { paid: '✓ Paid this month', skipped: 'Skipped this month' };
     return `${title}<div class="card list">${[...state.bills].sort((a, b) => a.day - b.day || a.name.localeCompare(b.name)).map(b => { const c = catById(b.category); return `
       <button type="button" class="row" data-action="edit-bill" data-id="${esc(b.id)}">
-        <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+        <span class="avatar" style="--c:${chartColor(c.color)}" aria-hidden="true">${esc(c.icon)}</span>
         <span class="row-main"><span class="row-title">${esc(b.name)}</span><span class="row-sub">${label[billStatus(b, ym, state.expenses, state.billSkips)] || `Due ${esc(dateLabel(billDate(b, ym)))}`}</span></span>
         <span class="row-amt num">${rm(b.amount)}</span></button>`; }).join('')}</div>`;
   }
@@ -1861,7 +1900,7 @@
   function taxLinkHtml() {
     const groups = taxReliefGroups(state.expenses, ui.year), n = sum(groups, g => g.items.length);
     return `<button type="button" class="row link-row" data-action="tab" data-view="tax">
-      <span class="avatar" style="--c:#16a34a" aria-hidden="true">📋</span>
+      <span class="avatar" style="--c:var(--chart-16a34a)" aria-hidden="true">📋</span>
       <span class="row-main"><span class="row-title">Tax relief ${ui.year}</span><span class="row-sub">${n} ${n === 1 ? 'entry' : 'entries'} · tap to see the list</span></span>
       <span class="row-amt num">${rm(sum(groups, g => g.total))}</span></button>${receiptsLinkHtml()}`;
   }
@@ -1869,7 +1908,7 @@
   function receiptsLinkHtml() {
     const n = sum(receiptGroups(state.expenses, state.receipts).flatMap(y => y.groups).flatMap(g => g.items), i => i.photos.length);
     return `<button type="button" class="row link-row" data-action="tab" data-view="receipts">
-      <span class="avatar" style="--c:#8b5cf6" aria-hidden="true">📷</span>
+      <span class="avatar" style="--c:var(--chart-8b5cf6)" aria-hidden="true">📷</span>
       <span class="row-main"><span class="row-title">Tax receipts</span><span class="row-sub">${n} ${n === 1 ? 'photo' : 'photos'} · year-end pack</span></span>
       <span class="row-amt" aria-hidden="true">›</span></button>`;
   }
@@ -2023,7 +2062,7 @@
       return `<button type="button" class="bd-row ${ui.catFilter === id ? 'active' : ''}" data-action="filter-cat" data-id="${esc(id)}" aria-pressed="${ui.catFilter === id}">
         <span class="name"><span class="cat-icon" aria-hidden="true">${esc(c.icon)}</span>${esc(c.name)}</span>
         <span class="amt num">${rm(amt)}<small>${pct.toFixed(0)}%</small></span>
-        <span class="bar"><span style="width:${pct.toFixed(1)}%;background:${c.color}"></span></span>
+        <span class="bar"><span style="width:${pct.toFixed(1)}%;background:${chartColor(c.color)}"></span></span>
       </button>`;
     }).join('');
 
@@ -2065,7 +2104,7 @@
   function expenseRow(x) {
     const c = catById(x.category);
     return `<button type="button" class="row" data-action="edit-expense" data-id="${esc(x.id)}">
-      <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+      <span class="avatar" style="--c:${chartColor(c.color)}" aria-hidden="true">${esc(c.icon)}</span>
       <span class="row-main">
         <span class="row-title">${esc(x.note || c.name)}</span>
         <span class="row-sub">${esc(dateLabel(x.date))}${x.note ? ` · ${esc(c.name)}` : ''}${photosOf(x.id).length ? ` · 📷 ${photosOf(x.id).length}` : ''}</span>
@@ -2152,7 +2191,7 @@
   function renderData() {
     const used = new Set(state.expenses.map(x => x.category));
     $('#view-data').innerHTML = `
-      ${backupOverdue(state, Date.now()) ? `<div class="card btn-stack" style="border-color:var(--gold)" role="status">
+      ${backupOverdue(state, Date.now()) ? `<div class="card btn-stack" style="border-color:var(--accent)" role="status">
         <p class="note large">${state.lastBackup ? "It's been more than 30 days since your last backup." : "You haven't saved a backup file yet."} A copy keeps your entries safe.</p>
         <button type="button" class="btn primary large" data-action="export-json">Export backup now</button></div>` : ''}
       <div class="section-title"><span>Display</span></div>
@@ -2172,7 +2211,7 @@
       <div class="card" style="padding:8px 14px 14px">
         ${state.categories.map(c => `
           <div class="cat-row">
-            <span class="avatar" style="--c:${c.color}" aria-hidden="true">${esc(c.icon)}</span>
+            <span class="avatar" style="--c:${chartColor(c.color)}" aria-hidden="true">${esc(c.icon)}</span>
             <span class="name">${esc(c.name)}</span>
             ${c.id === 'other' ? '' : `<button type="button" data-action="delete-category" data-id="${esc(c.id)}" aria-label="Delete ${esc(c.name)}" title="${used.has(c.id) ? 'Expenses will move to Other' : 'Delete'}">🗑</button>`}
           </div>`).join('')}
@@ -2216,7 +2255,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.22<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.23<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -3142,7 +3181,7 @@
       <div class="section-title"><span>Splits in ${ui.year}</span></div>
       ${list.length ? `<div class="card list">${list.map(s => `
         <button type="button" class="row" data-action="view-split" data-id="${esc(s.id)}">
-          <span class="avatar" style="--c:#0ea5e9" aria-hidden="true">🧾</span>
+          <span class="avatar" style="--c:var(--chart-0ea5e9)" aria-hidden="true">🧾</span>
           <span class="row-main"><span class="row-title">${esc(s.title || 'Bill')}</span>
             <span class="row-sub">${esc(dateLabel(s.date))} · ${s.people.length} ${s.people.length === 1 ? 'person' : 'people'} · paid by ${esc(personName(s, s.paidBy))}</span></span>
           <span class="row-amt num">${rm(splitBill(s).total)}</span>
@@ -3300,7 +3339,7 @@
     const since = a.prev && (a.prev.month.slice(0, 4) === ym.slice(0, 4) ? MONTHS[Number(a.prev.month.slice(5, 7)) - 1] : monthShort(a.prev.month));
     return `<div class="acct-row">
       <button type="button" class="row" data-action="edit-balance" data-account="${esc(a.id)}">
-        <span class="avatar" style="--c:${t.color}" aria-hidden="true">${t.icon}</span>
+        <span class="avatar" style="--c:${chartColor(t.color)}" aria-hidden="true">${t.icon}</span>
         <span class="row-main">
           <span class="row-title">${esc(a.name)}</span>
           <span class="row-sub num">${!a.cur ? 'Tap to enter balance'
@@ -3315,7 +3354,7 @@
   function incomeRow(x) {
     const t = INCOME_TYPES[x.type];
     return `<button type="button" class="row" data-action="edit-income" data-id="${esc(x.id)}">
-      <span class="avatar" style="--c:#16a34a" aria-hidden="true">${t.icon}</span>
+      <span class="avatar" style="--c:var(--chart-16a34a)" aria-hidden="true">${t.icon}</span>
       <span class="row-main">
         <span class="row-title">${esc(x.name || t.label)}</span>
         <span class="row-sub">${esc(t.label)}</span>
@@ -3326,7 +3365,7 @@
 
   function cryptoRow(x) {
     return `<button type="button" class="row" data-action="edit-crypto" data-id="${esc(x.id)}">
-      <span class="avatar" style="--c:#f59e0b" aria-hidden="true">₿</span>
+      <span class="avatar" style="--c:var(--chart-f59e0b)" aria-hidden="true">₿</span>
       <span class="row-main">
         <span class="row-title">${x.coinId ? `${coinQty(x.qty)} ` : ''}${esc(x.coin || 'Crypto purchase')}</span>
         <span class="row-sub">${esc(longDate(x.date))}${x.cost === null ? ' · Cost not entered' : x.coinId ? ` · ${x.estimate ? 'Estimate' : 'Exact'}` : ''}</span>
@@ -4458,7 +4497,7 @@
         <img class="scan-thumb" src="${esc(url)}" alt="Your receipt">
         <div class="spinner" aria-hidden="true"></div>
         <div class="scan-status" id="scanStatus">Preparing photo…</div>
-        <div class="bar" aria-hidden="true"><span id="scanBar" style="width:0%;background:var(--gold)"></span></div>
+        <div class="bar" aria-hidden="true"><span id="scanBar" style="width:0%;background:var(--accent)"></span></div>
         <p class="note">Your photo is read on this device and isn't uploaded anywhere.</p>
       </div>
       <div class="sheet-actions single"><button type="button" class="btn" data-action="close-sheet">Cancel</button></div>`;
@@ -5153,7 +5192,7 @@
     const root = document.documentElement, d = { theme: root.dataset.theme, large: root.hasAttribute('data-large'), ...change };
     root.dataset.theme = d.theme;
     root.toggleAttribute('data-large', d.large);
-    $('meta[name="theme-color"]').content = d.theme === 'light' ? '#f4f6fb' : '#0a1228';
+    $('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
     try { localStorage.setItem('expense-gold-tracker/display', JSON.stringify(d)); } catch { /* lasts until the app closes */ }
   }
 
