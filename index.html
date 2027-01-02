@@ -121,6 +121,7 @@
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
   .topbar h1 { font-size: calc(26px * var(--fs)); letter-spacing: -0.02em; margin: 0; }
+  .demo-tag { margin-right: auto; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: calc(13px * var(--fs)); font-weight: 700; }
   .year-switch {
     display: flex; align-items: center; background: var(--surface);
     border: 1px solid var(--border); border-radius: 999px; padding: 3px;
@@ -643,6 +644,7 @@
   <button type="button" class="update-banner" id="updateBanner" data-action="update-app" hidden>New version available — tap to update</button>
   <button type="button" class="sync-banner" id="syncBanner" role="alert" data-action="fix-sync" hidden></button>
   <h1 id="title">Expenses</h1>
+  <span class="demo-tag" id="demoTag" hidden>Demo</span>
   <div class="year-switch" id="yearSwitch" role="group" aria-label="Year">
     <button type="button" data-action="year-prev" aria-label="Previous year">‹</button>
     <span id="yearLabel" class="num"></span>
@@ -708,6 +710,21 @@
 <script id="app">
 (() => {
   'use strict';
+
+  /* ================= Demo mode ================= */
+  // For recording videos. While it's on, the names below replace the browser's own storage and network for the whole
+  // app, so no code can reach the real entries, sign-in or Google Drive. Entries live in memory until the next reload.
+  // Only the switch itself and the display settings use the real storage, through window.localStorage.
+  const DEMO_KEY = 'expense-gold-tracker/demo';
+  const DEMO = (() => { try { return window.localStorage.getItem(DEMO_KEY) === '1'; } catch { return false; } })();
+  const memoryStore = () => {
+    const kept = new Map();
+    return { getItem: k => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: k => { kept.delete(k); } };
+  };
+  const localStorage = DEMO ? memoryStore() : window.localStorage;
+  const sessionStorage = DEMO ? memoryStore() : window.sessionStorage;
+  const fetch = DEMO ? async () => { throw new TypeError('Demo mode is on'); } : window.fetch.bind(window);
+  const PHOTO_DB = DEMO ? 'expense-gold-tracker-demo' : 'expense-gold-tracker';
 
   /* ================= Constants ================= */
   const STORAGE_KEY = 'expense-gold-tracker/v1';
@@ -1633,6 +1650,97 @@
     });
   }
 
+  // ---- Demo mode's made-up entries, from January last year up to today. The same day always gives the same entries.
+  const demoGold = date => round(402 * 1.15 ** ((Date.parse(date) - Date.parse('2026-01-01')) / 31_557_600_000) + 6 * Math.sin(Date.parse(date) / 1_500_000_000), 2);
+  const DEMO_COINS = [{ id: 'bitcoin', symbol: 'BTC', name: 'Bitcoin', myr: 352_000 }, { id: 'ethereum', symbol: 'ETH', name: 'Ethereum', myr: 11_800 }];
+  const demoCoin = (coin, date) => round(coin.myr * (1 + 0.12 * Math.sin(Date.parse(date) / 5_000_000_000) + 0.03 * Math.sin(Date.parse(date) / 700_000_000)), 2);
+  function demoData(today) {
+    const year = Number(today.slice(0, 4)), thisMonth = today.slice(0, 7), at = date => Date.parse(`${date}T09:00`), times = date => ({ createdAt: at(date), updatedAt: at(date) });
+    let seed = 20;
+    const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const between = (a, b) => a + (b - a) * rand(), pickOne = list => list[Math.floor(rand() * list.length)];
+    const months = [];
+    for (let ym = `${year - 1}-01`; ym <= thisMonth; ym = shiftYm(ym, 1)) months.push(ym);
+
+    const bills = [['rent', 'Apartment rent', 1100, 1], ['internet', 'Home internet', 129, 8], ['insurance', 'Insurance', 180, 12, 'insurance'], ['electricity', 'Electricity', 135, 15], ['phone', 'Phone plan', 58, 20]]
+      .map(([id, name, amount, day, reliefType = '']) => ({ id: `demo-${id}`, name, amount, day, category: 'bills', reliefType, ...times(`${year - 1}-01-01`) }));
+    // Category, times a month, lowest and highest amount, notes.
+    const habits = [
+      ['food', 11, 9, 46, ['Nasi lemak', 'Lunch with the team', 'Coffee and toast', 'Chicken rice', 'Dinner', 'Roti canai', 'Noodle soup']],
+      ['groceries', 4, 68, 142, ['Weekly groceries', 'Fruit and vegetables', 'Market']],
+      ['transport', 3, 8, 32, ['Train card top-up', 'Ride to the office', 'Parking']],
+      ['fuel', 3, 48, 78, ['Petrol']], ['toll', 2, 12, 30, ['Toll top-up']],
+      ['shopping', 2, 35, 165, ['Work shirt', 'Kitchen things', 'Shoes', 'Birthday gift']],
+      ['health', 1, 18, 75, ['Vitamins', 'Dental cleaning', 'Pharmacy']],
+      ['family', 1, 80, 180, ['Family dinner', 'Gift for parents']],
+      ['fun', 2, 16, 62, ['Cinema', 'Music subscription', 'Bowling']],
+    ];
+    const tagged = [['02-14', 'other', 64.9, 'Books', 'lifestyle'], ['03-18', 'health', 260, 'Medical check-up', 'check-up'], ['05-09', 'shopping', 219, 'Badminton racket', 'sports'],
+      ['07-22', 'other', 450, 'Online design course', 'upskilling'], ['08-16', 'tickets', 148, 'Theme park tickets', ''], ['10-04', 'shopping', 899, 'Tablet for reading', 'lifestyle'], ['12-12', 'tickets', 96, 'Museum and boat tour', '']];
+    const expenses = months.flatMap((ym, m) => [
+      ...bills.map(b => ({ id: billExpenseId(b, ym), date: billDate(b, ym), amount: b.id === 'demo-electricity' ? round(between(112, 168), 2) : b.amount, category: 'bills', note: b.name, taxRelief: !!b.reliefType, reliefType: b.reliefType })),
+      ...habits.flatMap(([category, count, low, high, notes], h) => Array.from({ length: count }, (_, i) => ({
+        id: `demo-x-${m}-${h}-${i}`, date: `${ym}-${pad(Math.min(28, 1 + Math.floor((i + rand()) * 28 / count)))}`, amount: round(between(low, high), 1), category, note: pickOne(notes) }))),
+      // So the first days of a month aren't empty.
+      { id: `demo-first-${m}`, date: `${ym}-01`, amount: 12.5, category: 'food', note: 'Breakfast' },
+    ]).concat([year - 1, year].flatMap(y => tagged.map(([day, category, amount, note, reliefType], i) => ({ id: `demo-t-${y}-${i}`, date: `${y}-${day}`, amount, category, note, taxRelief: !!reliefType, reliefType }))))
+      .filter(x => x.date <= today).map(x => ({ ...x, ...times(x.date) }));
+
+    const gold = [year - 1, year].flatMap(y => [['01-20', 'bar', '999', 5, 'Gold bar 5 g', 0], ['04-11', 'jewelry', '916', 6.4, 'Bracelet', 210], ['06-27', 'bar', '999', 5, 'Gold bar 5 g', 0],
+      ['09-05', 'jewelry', '916', 3.1, 'Ring', 120], ['11-14', 'bar', '999', 2.5, 'Gold bar 2.5 g', 0]].map(([day, type, pure, weight, item, making], i) => {
+      const date = `${y}-${day}`;
+      return { id: `demo-g-${y}-${i}`, date, type, purity: pure, weight, item, making, price: round(demoGold(date) * priceFactor(pure) * weight * 1.03, 2), ...times(date) };
+    })).filter(x => x.date <= today);
+    const migaTrades = months.map((ym, i) => ({ id: `demo-d-${i}`, account: i % 3 === 2 ? 'demo-gold-2' : MAIN_GOLD, type: 'buy', date: `${ym}-06`, grams: i % 2 ? 0.6 : 0.4 }))
+      .filter(x => x.date <= today).map(x => { const cost = round(demoGold(x.date) * 1.03, 2); return { ...x, price: cost, total: round(cost * x.grams, 2), ...times(x.date) }; });
+
+    const cryptoBuys = months.map((ym, i) => ({ id: `demo-c-${i}`, date: `${ym}-10`, cost: i % 2 ? 100 : 150, of: DEMO_COINS[i % 2] })).filter(x => x.date <= today)
+      .map(({ of, ...x }) => ({ ...x, coin: of.symbol, coinId: of.id, qty: round(x.cost / demoCoin(of, x.date), 8), ...times(x.date) }));
+    const monthEnd = ym => [billDate({ day: 31 }, ym), today].sort()[0];
+    const coinPrices = DEMO_COINS.flatMap(c => months.map(ym => ({ coin: c.id, date: monthEnd(ym), myr: demoCoin(c, monthEnd(ym)), updatedAt: at(monthEnd(ym)) })));
+
+    const income = months.flatMap((ym, i) => [{ id: `demo-i-${i}`, month: ym, type: 'salary', name: 'Monthly salary', amount: ym < `${year}-01` ? 5800 : 6100, ...times(`${ym}-01`) },
+      ...(i % 3 === 1 ? [{ id: `demo-f-${i}`, month: ym, type: 'freelance', name: 'Design project', amount: 650, ...times(`${ym}-01`) }] : [])]);
+    const accounts = [['bank', 'Main bank', 'bank'], ['savings', 'Savings account', 'bank'], ['ewallet', 'E-wallet', 'ewallet'], ['investment', 'Unit trust', 'investment'], ['cash', 'Cash', 'cash']]
+      .map(([id, name, type]) => ({ id, name, type, ...times(`${year - 1}-01-01`) }));
+    // The main bank account takes what's left of the month, so income, spending and saving add up.
+    const held = { bank: 7400, savings: 12_000, ewallet: 120, investment: 6500, cash: 180 };
+    const balances = [{ ym: shiftYm(months[0], -1), first: true }, ...months.map(ym => ({ ym }))].flatMap(({ ym, first }) => {
+      if (!first) {
+        const of = list => list.filter(x => (x.month || x.date).startsWith(ym));
+        const change = { savings: 400, investment: 250, ewallet: round(between(-25, 30), 2), cash: pickOne([-20, -10, 10, 20]) };
+        change.bank = sum(of(income), x => x.amount) - sum(of(expenses), x => x.amount) - sum(of(gold), goldTotal) - sum(of(cryptoBuys), x => x.cost) - sum(Object.values(change), v => v) - between(180, 420);
+        for (const id in change) held[id] = round(held[id] + change[id], 2);
+      }
+      return accounts.map(a => ({ account: a.id, month: ym, balance: held[a.id], ...times(`${ym}-01`) }));
+    });
+
+    const debtStart = `${shiftYm(thisMonth, -6)}-01`;
+    const debts = [['car', 'car', 'Car loan', 28_400, 3.4, 620, 5], ['study', 'other', 'Study loan', 9600, 1, 180, 10], ['card', 'card', 'Credit card', 2350, 15, 300, 18]]
+      .map(([id, type, lender, balance, rate, payment, day]) => ({ id: `demo-${id}`, type, lender, balance, rate, payment, day, balanceAt: at(debtStart), balanceDate: debtStart, ...times(debtStart) }));
+    const debtPayments = debts.flatMap(d => Array.from({ length: 7 }, (_, i) => billDate(d, shiftYm(debtStart.slice(0, 7), i))).filter(date => date <= today)
+      .map((date, i) => ({ id: `${d.id}-p${i}`, debt: d.id, date, amount: d.payment, interest: round(d.balance * d.rate / 1200 * (1 - i * 0.04), 2), ...times(date) })));
+
+    const meals = [['Team lunch', ['Me', 'Aina', 'Wei'], [['Chicken rice', 2, 11.5], ['Fried noodles', 1, 13], ['Iced tea', 3, 3.5]]],
+      ['Birthday dinner', ['Me', 'Farah', 'Kumar', 'Mei'], [['Grilled fish', 1, 68], ['Fried rice', 2, 16], ['Vegetables', 1, 22], ['Cake', 1, 75]]],
+      ['Weekend brunch', ['Me', 'Aina', 'Mei'], [['Pancakes', 2, 21], ['Omelette', 1, 24], ['Coffee', 3, 12]]]];
+    const splits = months.slice(-9).map((ym, i) => {
+      const [title, names, items] = meals[i % 3], date = `${ym}-${i % 3 ? '01' : '02'}`, people = names.map((name, n) => ({ id: `p${n}`, name }));
+      return { id: `demo-s-${i}`, title, date, people, paidBy: people[i % 2].id, service: 10, sst: 6, sstOnService: false, ...times(date),
+        items: items.map(([name, qty, price], n) => ({ name, qty, price, who: people.filter((p, k) => items.length - n < 3 || (k + n) % 2 === 0).map(p => p.id) })) };
+    }).filter(x => x.date <= today);
+
+    return {
+      version: 1, categories: DEFAULT_CATEGORIES.filter(c => c.id !== 'swimming'), expenses, gold, migaTrades, income, accounts, balances, crypto: cryptoBuys, coinPrices, bills, debts, debtPayments, splits,
+      coins: DEMO_COINS.map(c => ({ coin: c.id, symbol: c.symbol, name: c.name, ...times(`${year - 1}-01-01`) })),
+      prices: [...new Set([...gold.map(t => t.date), today])].map(date => ({ date, p999: demoGold(date), updatedAt: at(date) })),
+      digitalAccounts: [{ id: 'demo-gold-2', name: 'Gold savings plan', ...times(`${year - 1}-01-01`) }],
+      budgets: [['food', 360], ['groceries', 450], ['fuel', 250], ['shopping', 220], ['fun', 120]].map(([category, limit]) => ({ category, limit, updatedAt: 1 })),
+      goldGoals: [year - 1, year].map(y => ({ year: y, period: 'year', grams: 30, purity: '999', updatedAt: 1 })),
+      lastBackup: Date.now(), deleted: { swimming: 1 },
+    };
+  }
+
   function load() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultState();
@@ -1671,6 +1779,10 @@
   const GOAL_PERIOD_KEY = 'expense-gold-tracker/goal-period';
   const TAX_OPEN_KEY = 'expense-gold-tracker/tax-open';
   const MONTHS_OPEN_KEY = 'expense-gold-tracker/months-open';
+  if (DEMO) {
+    // If this ever failed, the demo would start empty, so the switch in Settings can still be reached.
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(demoData(todayISO()))); } catch (err) { console.error('Could not make the demo entries', err); }
+  }
   let state = load();
   const ui = {
     view: VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'expenses',
@@ -1691,6 +1803,9 @@
     coinsOpen: new Set(),           // coins whose purchases are shown
     goalMonth: null,                // month shown for a monthly goal (0–11); null is this month
   };
+
+  // In the first months of a year the demo opens on last December, so its charts are full.
+  if (DEMO && ui.month < 3) { ui.year--; ui.month = 11; }
 
   const catById = id => state.categories.find(c => c.id === id) || state.categories.find(c => c.id === 'other') || DEFAULT_CATEGORIES.at(-1);
   const byNewest = (a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt;
@@ -2201,11 +2316,18 @@
         <label class="sp-check" style="min-height:var(--tap)"><input type="checkbox" data-action="large-text" ${document.documentElement.hasAttribute('data-large') ? 'checked' : ''}> Large text</label>
       </div>
 
-      <div class="section-title"><span>App update</span></div>
+      <div class="section-title"><span>Demo Mode</span></div>
+      <div class="card">
+        <label class="sp-check" style="margin-top:0;min-height:var(--tap)"><input type="checkbox" role="switch" data-action="demo-mode" ${DEMO ? 'checked' : ''}> Demo Mode</label>
+        <p class="note">${DEMO ? 'These are made-up entries. Changes here are lost when the app reloads. Turn this off to go back to your own entries.'
+          : 'Shows made-up entries for recording a video. Your own entries and email are hidden and stay unchanged.'}</p>
+      </div>
+
+      ${DEMO ? '' : `<div class="section-title"><span>App update</span></div>
       <div class="card btn-stack">
         <p class="note large">Get the newest version of this app. Your entries stay safe.</p>
         <button type="button" class="btn primary large" data-action="update-app">Check for updates</button>
-      </div>
+      </div>`}
 
       <div class="section-title"><span>Expense categories</span></div>
       <div class="card" style="padding:8px 14px 14px">
@@ -2242,12 +2364,12 @@
 
       <div class="section-title"><span>Backup</span></div>
       <div class="card btn-stack">
-        <p class="note">${signedIn()
+        <p class="note">${DEMO ? 'Backup files are off in demo mode, so made-up entries can\'t be mixed with your own.' : signedIn()
           ? 'Your data is saved on this device and synced to your Google Drive. You can still export a backup file at any time.'
           : 'Your data is stored only in this browser on this device. Export a backup regularly so you don\'t lose it if browser data is cleared.'}</p>
         ${state.receipts.length ? '<p class="note">Receipt photos are not in the backup file. To keep a copy of them, use the year-end pack in Tax receipts.</p>' : ''}
-        <button type="button" class="btn primary" data-action="export-json">⬇︎ Export backup (JSON)</button>
-        <button type="button" class="btn" data-action="import-json">⬆︎ Restore from backup</button>
+        ${DEMO ? '' : `<button type="button" class="btn primary" data-action="export-json">⬇︎ Export backup (JSON)</button>
+        <button type="button" class="btn" data-action="import-json">⬆︎ Restore from backup</button>`}
         <button type="button" class="btn" data-action="export-csv">Export spreadsheet (CSV)</button>
       </div>
 
@@ -2255,7 +2377,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.23<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.24<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2555,6 +2677,10 @@
   const longDate = d => `${dateLabel(d)} ${d.slice(0, 4)}`;
 
   async function askCoins(query) {
+    if (DEMO) {
+      const text = new URLSearchParams(query).get('coin-search')?.trim().toLowerCase();
+      return { coins: DEMO_COINS.filter(c => text && `${c.name} ${c.symbol}`.toLowerCase().includes(text)), prices: Object.fromEntries(DEMO_COINS.map(c => [c.id, demoCoin(c, todayISO())])) };
+    }
     let res;
     try {
       res = await fetch(`${state.settings.proxy || DEFAULT_PROXY}?${query}`, { signal: AbortSignal.timeout(20_000), cache: 'no-store' });
@@ -2700,7 +2826,7 @@
       clearTimeout(timer);
       if (text.length < 2) {
         status.textContent = text ? 'Type at least 2 letters.' : '';
-        box.innerHTML = `<div class="section-title"><span>Quick add</span></div><div class="list">${QUICK_COINS.map(row).join('')}</div>`;
+        box.innerHTML = `<div class="section-title"><span>Quick add</span></div><div class="list">${(DEMO ? DEMO_COINS.map(c => ({ ...c, coin: c.id })) : QUICK_COINS).map(row).join('')}</div>`;
         return;
       }
       status.textContent = 'Searching…';
@@ -2735,6 +2861,7 @@
   const per999 = p => p.xauusd * p.usdmyr / TROY_OUNCE_G;
 
   async function fetchPrice(date) {
+    if (DEMO) return { xauusd: demoGold(date || todayISO()) * TROY_OUNCE_G / 4.2, usdmyr: 4.2 };
     const res = await fetch((state.settings.proxy || DEFAULT_PROXY) + (date ? `?date=${date}` : ''),
       { signal: AbortSignal.timeout(20_000), cache: date ? 'default' : 'no-store' });   // for today's price, never reuse the browser's copy
     if (!date) console.info('Gold price: the proxy answered', res.status, 'from', res.url);
@@ -3807,8 +3934,10 @@
     busy: false, again: false, error: '', told: '',
   };
 
+  const clearDemoPhotos = () => new Promise(done => { const req = indexedDB.deleteDatabase('expense-gold-tracker-demo'); req.onsuccess = req.onerror = req.onblocked = () => done(); });
   const openDb = () => (photos.db ||= new Promise((resolve, reject) => {
-    const req = indexedDB.open('expense-gold-tracker', 1);
+    if (DEMO) clearDemoPhotos();   // left from last time; opening waits for it
+    const req = indexedDB.open(PHOTO_DB, 1);
     req.onupgradeneeded = () => { req.result.createObjectStore('info', { keyPath: 'id' }); req.result.createObjectStore('full', { keyPath: 'id' }); };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -4203,7 +4332,7 @@
     status: 'off', error: '', lastSynced: 0,
     client: null, timer: null, running: null, again: false,
   };
-  const signedIn = () => !!sync.meta.email;
+  const signedIn = () => !DEMO && !!sync.meta.email;
   const hasToken = () => !!sync.token && Date.now() < sync.expiresAt;
   const saveMeta = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync.meta));
 
@@ -4237,6 +4366,7 @@
   window.addEventListener('online', () => { if (signedIn() && hasToken()) syncNow(); });
 
   function syncCardHtml() {
+    if (DEMO) return '<div class="account">Demo account</div><p class="note">Google Drive is off in demo mode. Nothing is sent or saved.</p>';
     if (!signedIn()) {
       return `<p class="note">Sign in with Google to save your entries to a hidden app file in your Google Drive and keep your devices in sync.</p>
         <button type="button" class="btn primary" data-action="sign-in">Sign in with Google</button>`;
@@ -4258,6 +4388,7 @@
   }
 
   function initGoogle() {
+    if (DEMO) return;
     const saved = readJSON(sessionStorage, TOKEN_KEY);
     if (signedIn() && saved && saved.expiresAt > Date.now()) { sync.token = saved.token; sync.expiresAt = saved.expiresAt; }
     if (signedIn()) { if (hasToken()) syncNow(); else setSync('reconnect'); }
@@ -4274,6 +4405,7 @@
 
   // Must run directly inside a tap so the Google pop-up isn't blocked.
   function signIn() {
+    if (DEMO) { toast('Turn off Demo Mode to sign in'); return; }
     if (!sync.client) { toast(navigator.onLine ? 'Google sign-in is still loading. Try again in a moment.' : 'You are offline'); return; }
     sync.client.requestAccessToken(signedIn() ? { prompt: '', hint: sync.meta.email } : { prompt: 'select_account' });
   }
@@ -4322,6 +4454,7 @@
   function renderIfSettings() { if (ui.view === 'data') render(); }
 
   async function api(url, opts = {}) {
+    if (DEMO) throw new Error('Demo mode is on');
     if (!hasToken()) throw Object.assign(new Error('not connected'), { reconnect: true });
     let res;
     try {
@@ -4797,7 +4930,7 @@
   $('#importFile').addEventListener('change', async e => {
     const file = e.target.files[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || DEMO) return;
     try {
       const raw = JSON.parse(await file.text());
       const next = normalize(raw);
@@ -4867,6 +5000,7 @@
       case 'edit-balance': openBalanceSheet(el.dataset.account, monthKey(ui.year, ui.month)); break;
       case 'update-app': updateApp(); break;
       case 'set-theme': setDisplay({ theme: el.value }); break;
+      case 'demo-mode': setDemo(el.checked); break;
       case 'large-text': setDisplay({ large: el.checked }); break;
       case 'fix-sync': if (hasToken()) { toast('Trying again…'); syncNow(); } else signIn(); break;
       case 'add-gold': openGoldSheet(); break;
@@ -5170,7 +5304,7 @@
   });
 
   // Another tab changed the data → reload it.
-  window.addEventListener('storage', e => { if (e.key === STORAGE_KEY) { state = load(); render(); } });
+  window.addEventListener('storage', e => { if (!DEMO && e.key === STORAGE_KEY) { state = load(); render(); } });
 
   // Shown after every entry. It never says "Saved" if the device couldn't store it.
   const SAVE_ERROR = 'Not saved. This device is out of storage space. Free up some space and try again.';
@@ -5193,12 +5327,13 @@
     root.dataset.theme = d.theme;
     root.toggleAttribute('data-large', d.large);
     $('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue('--bg').trim();
-    try { localStorage.setItem('expense-gold-tracker/display', JSON.stringify(d)); } catch { /* lasts until the app closes */ }
+    try { window.localStorage.setItem('expense-gold-tracker/display', JSON.stringify(d)); } catch { /* lasts until the app closes */ }
   }
 
   // Shown once, and never to someone who already has entries or is signed in.
   const WELCOME_KEY = 'expense-gold-tracker/welcomed';
   function showWelcomeOnce() {
+    if (DEMO) return;
     try {
       if (localStorage.getItem(WELCOME_KEY)) return;
       localStorage.setItem(WELCOME_KEY, '1');
@@ -5225,7 +5360,7 @@
   const update = { busy: false, checkedAt: 0 };
 
   async function checkForUpdate() {
-    if (update.busy || !location.protocol.startsWith('http') || Date.now() - update.checkedAt < 5 * 60_000) return;
+    if (DEMO || update.busy || !location.protocol.startsWith('http') || Date.now() - update.checkedAt < 5 * 60_000) return;
     update.checkedAt = Date.now();
     try {
       const res = await fetch(`index.html?check=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
@@ -5235,8 +5370,30 @@
     } catch { update.checkedAt = 0; }   // offline: try again next time
   }
 
+  async function beforeReload() {
+    // Let a sync finish first. Entries are already saved on this device, so don't wait forever.
+    if (signedIn() && hasToken() && (sync.timer || sync.running)) await Promise.race([syncNow(), pause(8000)]);
+    try { if (ui.splitDraft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(ui.splitDraft)); } catch { /* storage blocked */ }
+  }
+
+  // The app reloads on every change, so demo and real entries are never open together.
+  let demoBusy = false;
+  async function setDemo(on) {
+    if (demoBusy || on === DEMO) return;
+    // Entries the device couldn't store are only in memory, and a reload would lose them.
+    if (on && saveFailed) { render(); toast(SAVE_ERROR, true); return; }
+    demoBusy = true;
+    toast(on ? 'Turning on Demo Mode…' : 'Going back to your own entries…', true);
+    if (on) await beforeReload();
+    else { try { (await photos.db)?.close(); await clearDemoPhotos(); } catch { /* cleared next time */ } }
+    try {
+      if (on) window.localStorage.setItem(DEMO_KEY, '1'); else window.localStorage.removeItem(DEMO_KEY);
+    } catch { demoBusy = false; render(); toast(SAVE_ERROR, true); return; }
+    location.reload();
+  }
+
   async function updateApp() {
-    if (update.busy) return;
+    if (DEMO || update.busy) return;
     update.busy = true;
     toast('Reloading to get the latest version…', true);
     try {
@@ -5253,9 +5410,7 @@
       toast("Couldn't update. Check your internet and try again.", true);
       return;
     }
-    // Let a sync finish first. Entries are already saved on this device, so don't wait forever.
-    if (signedIn() && hasToken() && (sync.timer || sync.running)) await Promise.race([syncNow(), pause(8000)]);
-    try { if (ui.splitDraft) sessionStorage.setItem(DRAFT_KEY, JSON.stringify(ui.splitDraft)); } catch { /* storage blocked */ }
+    await beforeReload();
     location.replace(`${location.pathname}?updated=${Date.now()}${location.hash}`);
   }
 
@@ -5264,6 +5419,7 @@
   try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
   if (new URLSearchParams(location.search).has('updated')) history.replaceState(null, '', location.pathname + location.hash);
 
+  $('#demoTag').hidden = !DEMO;
   render();
   initGoogle();
   refreshPrice();
