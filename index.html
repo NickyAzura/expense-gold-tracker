@@ -248,7 +248,11 @@
     -webkit-backdrop-filter: saturate(1.6) blur(14px);
     border-top: 1px solid var(--border);
   }
-  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
+  .debt-warn { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--danger); border-radius: 12px; color: var(--danger); font-size: calc(14px * var(--fs)); }
+  .debt .list { margin-top: 8px; }
+  .debt .btn-row { grid-template-columns: 2fr 3fr; }
+  .debt-sort span { text-align: center; }
+  .tabbar .inner { max-width: 600px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .tabbar button {
     height: var(--tabbar); border: 0; background: none; color: var(--muted);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
@@ -587,7 +591,7 @@
   /* ---------- Large text: give the words more room ---------- */
   .hero .value { font-size: min(calc(36px * var(--fs)), 11vw); overflow-wrap: anywhere; }
   :root[data-large] .hero .value { font-size: min(calc(36px * var(--fs)), 9vw); }
-  .tabbar button { font-size: min(calc(12px * var(--fs)), 3.6vw); }
+  .tabbar button { font-size: min(calc(12px * var(--fs)), 3.1vw); }
   :root[data-large] :is(.stats, .two, .seg.three) { grid-template-columns: 1fr; }
   :root[data-large] :is(.photos, .seg.metric) { grid-template-columns: 1fr 1fr; }
   :root[data-large] .budget-field { grid-template-columns: 1fr; gap: 6px; }
@@ -615,6 +619,7 @@
   <section class="view" id="view-receipts" hidden></section>
   <section class="view" id="view-gold" hidden></section>
   <section class="view" id="view-summary" hidden></section>
+  <section class="view" id="view-debt" hidden></section>
   <section class="view" id="view-split" hidden></section>
   <section class="view" id="view-data" hidden></section>
 </main>
@@ -637,6 +642,10 @@
     <button type="button" data-action="tab" data-view="summary">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/></svg>
       Summary
+    </button>
+    <button type="button" data-action="tab" data-view="debt">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/></svg>
+      Debt
     </button>
     <button type="button" data-action="tab" data-view="split">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><circle cx="8" cy="8" r="3.2"/><circle cx="17" cy="9" r="2.5"/><path d="M2.5 19.5c0-3.3 2.4-5.5 5.5-5.5s5.5 2.2 5.5 5.5M16 14.2c3.2-.4 5.5 1.7 5.5 4.8"/></svg>
@@ -700,7 +709,15 @@
     { id: 'cash',    name: 'Cash',         type: 'cash' },
   ];
   const METRICS = { income: 'Income', spending: 'Spending', saving: 'Saving', left: 'Left over' };
-  const VIEWS = ['expenses', 'tax', 'receipts', 'gold', 'summary', 'split', 'data'];
+  const DEBT_TYPES = {
+    housing:  { label: 'Housing',       icon: '🏠' },
+    ptptn:    { label: 'PTPTN',         icon: '🎓' },
+    personal: { label: 'Personal loan', icon: '💵' },
+    card:     { label: 'Credit card',   icon: '💳' },
+    car:      { label: 'Car loan',      icon: '🚗' },
+    other:    { label: 'Other',         icon: '📄' },
+  };
+  const VIEWS = ['expenses', 'tax', 'receipts', 'gold', 'summary', 'debt', 'split', 'data'];
   const EXPENSE_VIEWS = ['tax', 'receipts'];   // screens opened from the Expenses tab
 
   const TROY_OUNCE_G = 31.1034768;
@@ -895,6 +912,38 @@
     const left = round(limit - spent, 2), percent = round(spent / limit * 100, 6);
     return { left, percent, level: left < 0 ? 'red' : percent >= 80 ? 'amber' : '' };
   }
+
+  // ---- Debts. balance is what was typed in at balanceAt (a time) on balanceDate. Payments recorded after that lower it,
+  // so payments from two devices both count, and deleting one puts the balance back.
+  const daysBetween = (from, to) => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000));
+  function debtNow(debt, payments) {
+    const counted = payments.filter(p => p.debt === debt.id && p.createdAt > debt.balanceAt);
+    const asOf = counted.reduce((d, p) => (p.date > d ? p.date : d), debt.balanceDate);
+    return { balance: Math.max(0, round(debt.balance - sum(counted, p => p.amount - p.interest), 2)), asOf };
+  }
+  const interestUntil = (now, rate, date) => round(now.balance * rate / 100 * daysBetween(now.asOf, date) / 365, 2);
+  // How many monthly payments are left at a fixed rate. Infinity if the payment doesn't lower the balance.
+  function paymentsLeft(balance, rate, payment) {
+    if (balance <= 0) return 0;
+    const r = rate / 1200;
+    if (payment <= balance * r) return Infinity;
+    return Math.max(1, Math.ceil((r ? -Math.log(1 - balance * r / payment) / Math.log(1 + r) : balance / payment) - 1e-9));
+  }
+  function debtSummary(debt, payments, today) {
+    const now = debtNow(debt, payments), ym = today.slice(0, 7), interest = round(now.balance * debt.rate / 1200, 2), left = paymentsLeft(now.balance, debt.rate, debt.payment);
+    const paid = payments.some(p => p.debt === debt.id && p.date.startsWith(`${ym}-`)), thisDue = billDate(debt, ym);
+    const due = paid || thisDue < today ? billDate(debt, shiftYm(ym, 1)) : thisDue;
+    const payoff = left > 0 && left <= 1200 ? shiftYm(due.slice(0, 7), left - 1) : null;
+    return { ...now, interest, left, paid, due, payoff, covers: now.balance === 0 || left !== Infinity };
+  }
+  // Income for this month, or the last month before it that has any.
+  function latestIncome(income, ym) {
+    const month = income.reduce((m, x) => (x.month <= ym && x.month > m ? x.month : m), '');
+    return month ? { month, amount: round(sum(income.filter(x => x.month === month), x => x.amount), 2) } : null;
+  }
+  // Debts that are paid off come last. order is 'rate' (highest first) or 'balance' (smallest first).
+  const sortDebts = (list, order) => [...list].sort((a, b) => (a.balance === 0) - (b.balance === 0)
+    || (order === 'balance' ? a.balance - b.balance || b.rate - a.rate : b.rate - a.rate || a.balance - b.balance) || a.lender.localeCompare(b.lender));
 
   // ---- Digital gold accounts. The first was Maybank MIGA-i, so that's the name in the code. It's always there and
   // its name is in goldAccountName; accounts added later are in digitalAccounts. Each trade has its account's ID.
@@ -1217,7 +1266,7 @@
   function defaultState() {
     return {
       version: 1, categories: DEFAULT_CATEGORIES.map(c => ({ ...c })), expenses: [], gold: [],
-      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, goldAccountName: { name: DEFAULT_GOLD_NAME, updatedAt: 0 }, digitalAccounts: [], splits: [], prices: [], budgets: [], goldGoals: [], migaTrades: [], reliefs: [], marital: [], receipts: [],
+      accounts: DEFAULT_ACCOUNTS.map(a => ({ ...a, createdAt: 0, updatedAt: 0 })), income: [], balances: [], crypto: [], coins: [], coinPrices: [], cryptoValue: null, goldAccountName: { name: DEFAULT_GOLD_NAME, updatedAt: 0 }, digitalAccounts: [], debts: [], debtPayments: [], splits: [], prices: [], budgets: [], goldGoals: [], migaTrades: [], reliefs: [], marital: [], receipts: [],
       bills: [], billSkips: [], lastBackup: 0,
       settings: { ...DEFAULT_SETTINGS, updatedAt: 0 }, deleted: {},
     };
@@ -1419,6 +1468,16 @@
     }
     const goldGoals = [...goals.values()];
 
+    const amountOk = n => Number.isFinite(n) && n >= 0;
+    const debts = [...new Map((Array.isArray(raw.debts) ? raw.debts : [])
+      .filter(x => x && typeof x.id === 'string' && x.id && typeof x.lender === 'string' && x.lender.trim() && amountOk(x.balance) && isPercent(x.rate) && amountOk(x.payment)
+        && Number.isInteger(x.day) && x.day >= 1 && x.day <= 31 && isISODate(x.balanceDate))
+      .map(x => [x.id, { id: x.id, type: Object.hasOwn(DEBT_TYPES, x.type) ? x.type : 'other', lender: x.lender.trim().slice(0, 60), balance: round(x.balance, 2), rate: round(x.rate, 4), payment: round(x.payment, 2), day: x.day,
+        balanceAt: Number(x.balanceAt) || 0, balanceDate: x.balanceDate, createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0 }])).values()];
+    const debtPayments = [...new Map((Array.isArray(raw.debtPayments) ? raw.debtPayments : [])
+      .filter(x => x && typeof x.id === 'string' && x.id && debts.some(d => d.id === x.debt) && isISODate(x.date) && Number.isFinite(x.amount) && x.amount > 0 && amountOk(x.interest))
+      .map(x => [x.id, { id: x.id, debt: x.debt, date: x.date, amount: round(x.amount, 2), interest: round(x.interest, 2), createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0 }])).values()];
+
     const goldNameOf = v => (typeof v === 'string' ? v.trim().slice(0, GOLD_NAME_MAX).trim() : '');
     const digitalMap = new Map();
     for (const x of Array.isArray(raw.digitalAccounts) ? raw.digitalAccounts : []) {
@@ -1463,7 +1522,7 @@
       sstOnService: rs.sstOnService === true, proxy: customProxy(rs.proxy), updatedAt: Number(rs.updatedAt) || 0,
     };
 
-    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, migaTrades, goldAccountName, digitalAccounts: digital, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
+    return { version: 1, categories, expenses, gold, accounts, income, balances, crypto, coins, coinPrices, cryptoValue, splits, prices, budgets, goldGoals, migaTrades, goldAccountName, digitalAccounts: digital, debts, debtPayments, reliefs, marital, receipts, bills, billSkips, lastBackup, settings, deleted };
   }
 
   const stamp = x => x.updatedAt || x.createdAt || 0;
@@ -1512,6 +1571,8 @@
       lastBackup: Math.max(a.lastBackup, b.lastBackup),
       goldGoals: pick(a.goldGoals, b.goldGoals),
       digitalAccounts: pick(a.digitalAccounts, b.digitalAccounts),
+      debts: pick(a.debts, b.debts),
+      debtPayments: pick(a.debtPayments, b.debtPayments),
       migaTrades: pick(a.migaTrades, b.migaTrades).map(x => (x.account === MAIN_GOLD ? { ...x, account: tradeAccounts.get(`${x.id} ${stamp(x)}`) || MAIN_GOLD } : x)),   // same for the account of a trade
       reliefs: pick(a.reliefs, b.reliefs),
       marital: pick(a.marital, b.marital),
@@ -1555,6 +1616,7 @@
     }
   }
 
+  const DEBT_SORT_KEY = 'expense-gold-tracker/debt-sort';
   const TREND_KEY = 'expense-gold-tracker/trend-open';
   const GOAL_PERIOD_KEY = 'expense-gold-tracker/goal-period';
   const TAX_OPEN_KEY = 'expense-gold-tracker/tax-open';
@@ -1570,6 +1632,7 @@
     receiptSearch: { text: '', from: '', to: '' },
     packYear: null,                 // year chosen for the year-end pack
     lastCategory: null,
+    debtSort: readJSON(localStorage, DEBT_SORT_KEY) === 'balance' ? 'balance' : 'rate', debtsOpen: new Set(),   // the order is kept on this device
     trendOpen: readJSON(localStorage, TREND_KEY) === true,   // Spending trend on the Summary tab, kept on this device
     goalPeriod: readJSON(localStorage, GOAL_PERIOD_KEY) === 'month' ? 'month' : 'year',   // which gold goal is shown, kept on this device
     monthsOpen: { ...readJSON(localStorage, MONTHS_OPEN_KEY) },   // expense months opened or closed by hand, kept on this device
@@ -1588,17 +1651,18 @@
     document.querySelectorAll('.tabbar button').forEach(b => {
       if (b.dataset.view === (EXPENSE_VIEWS.includes(ui.view) ? 'expenses' : ui.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
-    $('#title').textContent = { expenses: 'Expenses', tax: 'Tax relief', receipts: 'Tax receipts', gold: 'Gold', summary: 'Summary', split: 'Bill split', data: 'Settings' }[ui.view];
-    $('#yearSwitch').style.visibility = ui.view === 'data' || ui.view === 'receipts' ? 'hidden' : 'visible';
+    $('#title').textContent = { expenses: 'Expenses', tax: 'Tax relief', receipts: 'Tax receipts', gold: 'Gold', summary: 'Summary', debt: 'Debt', split: 'Bill split', data: 'Settings' }[ui.view];
+    $('#yearSwitch').style.visibility = ['data', 'receipts', 'debt'].includes(ui.view) ? 'hidden' : 'visible';
     $('#yearLabel').textContent = ui.year;
     $('#fab').hidden = ui.view === 'data' || EXPENSE_VIEWS.includes(ui.view);
-    $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income', split: 'Split' }[ui.view] || 'Expense';
+    $('#fabLabel').textContent = { gold: 'Gold', summary: 'Income', debt: 'Debt', split: 'Split' }[ui.view] || 'Expense';
 
     if (ui.view === 'expenses') renderExpenses();
     else if (ui.view === 'tax') renderTax();
     else if (ui.view === 'receipts') renderReceipts();
     else if (ui.view === 'gold') renderGold();
     else if (ui.view === 'summary') renderSummary();
+    else if (ui.view === 'debt') renderDebts();
     else if (ui.view === 'split') renderSplits();
     else renderData();
   }
@@ -2141,7 +2205,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.20<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.21<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
@@ -2945,6 +3009,105 @@
           <div class="stat"><div class="k">Average cost, 916</div><div class="v num">${rm(a.avg999 * 0.916)}</div><div class="s num">${diff == null ? 'per gram' : `today <span class="${signCls(diff)}">${srm(diff * 0.916)}</span>/g`}</div></div>
         </div>` : ''}
       ${state.gold.length ? `<p class="note" style="margin:0 4px 14px">Average cost here uses the market price saved for each purchase date, weighted by grams. Making charges aren't included.${missing ? ` ${missing} of ${state.gold.length} purchases ${missing === 1 ? 'has' : 'have'} no saved price yet. You can enter one in the Gold tab.` : ''}</p>` : ''}`;
+  }
+
+  /* ================= Debt ================= */
+  const debtSummaries = () => state.debts.map(d => ({ ...d, ...debtSummary(d, state.debtPayments, todayISO()) }));
+  const debtPaymentsOf = id => state.debtPayments.filter(p => p.debt === id).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
+
+  function renderDebts() {
+    const all = debtSummaries(), open = all.filter(d => d.balance > 0), monthly = round(sum(open, d => d.payment), 2);
+    const income = latestIncome(state.income, todayISO().slice(0, 7));
+    $('#view-debt').innerHTML = `
+      <div class="card hero">
+        <div class="label">Total balance</div>
+        <div class="value num">${rm(sum(open, d => d.balance))}</div>
+        <div class="sub">${open.length} ${open.length === 1 ? 'debt' : 'debts'} to pay</div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">Total monthly payment</div><div class="v num">${rm(monthly)}</div></div>
+        <div class="stat"><div class="k">Share of income</div><div class="v num">${income ? `${(monthly / income.amount * 100).toFixed(1)}%` : '–'}</div>
+          <div class="s num">${income ? `of ${rm(income.amount)} in ${esc(monthShort(income.month))}` : 'Add your income in the Summary tab'}</div></div>
+      </div>
+      ${all.length ? `<div class="seg debt-sort" role="radiogroup" aria-label="Order" style="margin-bottom:14px">${[['rate', 'Highest interest first'], ['balance', 'Smallest balance first']].map(([v, label]) => `
+        <label><input type="radio" name="debtSort" value="${v}" data-action="debt-sort" ${ui.debtSort === v ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+        ${sortDebts(all, ui.debtSort).map(debtHtml).join('')}
+        <p class="note" style="margin:0 4px 14px">Payoff months are estimates. They assume the same rate and payment every month, with no new spending, fees or extra payments.</p>`
+      : emptyHtml('💳', 'Keep track of your loans and cards, and see when they could be paid off.', 'add-debt', 'Add your first debt')}`;
+  }
+
+  function debtHtml(d) {
+    const t = DEBT_TYPES[d.type], list = debtPaymentsOf(d.id), shown = ui.debtsOpen.has(d.id), id = esc(d.id);
+    const line = (label, value, cls = 'd') => `<span class="${cls}">${label}</span><span class="${cls} num">${value}</span>`;
+    const due = `${dateLabel(d.due)}${d.paid ? ' (paid this month)' : ''}`;
+    return `<div class="card debt"><div class="coin-head"><b>${t.icon} ${esc(d.lender)}</b><span class="chip-tag">${esc(t.label)}</span></div>
+      <div class="sum">
+        ${line('Current balance', rm(d.balance), 'h')}
+        ${line('Effective interest', `${Number(d.rate)}% a year`)}
+        ${line('Monthly payment', rm(d.payment))}
+        ${d.balance ? line('Next due', esc(due)) + line('Payoff (estimate)', d.payoff ? esc(monthShort(d.payoff)) : d.covers ? 'Over 100 years' : 'Never', 'h') : line('Payoff', '🎉 Paid off', 'h')}</div>
+      ${d.covers ? '' : `<p class="debt-warn" role="status"><b>⚠️ This payment doesn't cover the interest.</b> Interest is about ${rm(d.interest)} a month, so ${d.payment < d.interest ? 'the balance will keep growing' : 'the balance will never go down'}. You'd need to pay more than that.</p>`}
+      <div class="btn-row"><button type="button" class="btn" data-action="edit-debt" data-id="${id}" aria-label="Edit ${esc(d.lender)}">Edit</button>
+        <button type="button" class="btn primary" data-action="pay-debt" data-id="${id}" aria-label="Record payment for ${esc(d.lender)}" ${d.balance ? '' : 'disabled'}>Record payment</button></div>
+      ${list.length ? `<button type="button" class="btn" style="margin-top:10px" data-action="toggle-debt" data-id="${id}" aria-expanded="${shown}">${shown ? 'Hide' : 'Show'} ${list.length} ${list.length === 1 ? 'payment' : 'payments'}</button>
+        ${shown ? `<div class="list">${list.map(p => `<button type="button" class="row" data-action="edit-debt-payment" data-id="${esc(p.id)}">
+          <span class="row-main"><span class="row-title">${esc(longDate(p.date))}</span><span class="row-sub num">Interest ${rm(p.interest)}</span></span>
+          <span class="row-amt num">${rm(p.amount)}</span></button>`).join('')}</div>` : ''}` : ''}</div>`;
+  }
+
+  function openDebtSheet(existing = null) {
+    const now = existing && debtNow(existing, state.debtPayments), x = existing || { type: 'housing', lender: '', rate: '', payment: '', day: new Date().getDate() };
+    const money = (name, label, v) => `<label class="field"><span class="lbl">${label}</span><span class="prefix" style="display:block"><span>RM</span><input name="${name}" inputmode="decimal" placeholder="0.00" value="${amountValue(v)}" autocomplete="off"></span></label>`;
+    openSheet(existing ? 'Edit debt' : 'Add debt', `
+      <label class="field"><span class="lbl">Type</span><select name="type">${Object.entries(DEBT_TYPES).map(([k, t]) => `<option value="${k}" ${k === x.type ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}</select></label>
+      <label class="field"><span class="lbl">Lender</span><input name="lender" maxlength="60" placeholder="e.g. Maybank" value="${esc(x.lender)}" autocomplete="off"></label>
+      ${money('balance', 'Current balance', existing ? now.balance : '')}
+      <label class="field"><span class="lbl">Effective interest rate per year</span><span class="suffix" style="display:block"><input name="rate" inputmode="decimal" placeholder="0.00" value="${esc(x.rate)}" autocomplete="off"><span>%</span></span></label>
+      <p class="field-hint">Use the effective rate (EIR), not the flat rate. Car and personal loans often show both.</p>
+      ${money('payment', 'Monthly payment', x.payment)}
+      <label class="field"><span class="lbl">Due day of the month</span><select name="day">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${i + 1 === x.day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label>
+      <p class="field-hint">In shorter months, 29 to 31 means the last day.</p>`, fd => {
+      const text = k => String(fd.get(k) || '').trim(), lender = text('lender').slice(0, 60);
+      const balance = round(parseNum(text('balance')), 2), rate = round(parseNum(text('rate').replace('%', '')), 4), payment = round(parseNum(text('payment')), 2);
+      if (!lender) return 'Enter the lender.';
+      if (!(balance >= 0) || (!existing && !balance)) return 'Enter the current balance in RM.';
+      if (!isPercent(rate)) return 'Enter the interest rate, from 0 to 100%.';
+      if (!(payment >= 0)) return 'Enter the monthly payment in RM.';
+      // Only a balance that was changed starts again from today. Otherwise the recorded payments keep counting.
+      const typed = !existing || balance !== now.balance ? { balance, balanceAt: Date.now(), balanceDate: todayISO() } : {};
+      upsert(state.debts, existing || { id: `debt-${uid()}` }, { type: String(fd.get('type')), lender, rate, payment, day: Number(fd.get('day')), ...typed });
+      save(); render(); saved(lender);
+    }, existing ? { deleteAction: 'delete-debt', deleteId: existing.id } : {});
+    if (!existing) setTimeout(() => sheetForm.elements.namedItem('lender')?.focus(), 60);
+  }
+
+  function openDebtPaymentSheet(debt, existing = null) {
+    const before = debtNow(debt, state.debtPayments.filter(p => p.id !== existing?.id)), counts = !existing || existing.createdAt > debt.balanceAt;
+    const read = fd => {
+      const date = String(fd.get('date') || ''), typed = String(fd.get('interest') || '').trim();
+      return { date, amount: round(parseNum(fd.get('amount')), 2), interest: typed ? round(parseNum(typed), 2) : isISODate(date) ? interestUntil(before, debt.rate, date) : 0 };
+    };
+    openSheet(`${existing ? 'Edit payment' : 'Record payment'} · ${debt.lender}`, `
+      ${bigAmountHtml(existing ? existing.amount : debt.payment || '', 'Amount paid in RM')}
+      <label class="field"><span class="lbl">Date paid</span><input type="date" name="date" max="${todayISO()}" value="${esc(existing?.date || todayISO())}"></label>
+      <label class="field"><span class="lbl">Interest in this payment</span><span class="prefix" style="display:block"><span>RM</span><input name="interest" inputmode="decimal" autocomplete="off" value="${existing ? amountValue(existing.interest) : ''}"></span></label>
+      <p class="field-hint">Leave it empty to use the estimate, or copy it from your statement.</p>
+      <div class="calc num" id="debtCalc" aria-live="polite"></div>
+      <p class="field-hint">${counts ? '' : 'You set the balance after this payment, so changing it doesn\'t change the balance. '}This doesn't add an expense.</p>`, fd => {
+      const v = read(fd);
+      if (!(v.amount > 0)) return 'Enter the amount you paid.';
+      if (!isISODate(v.date)) return 'Pick a date.';
+      if (v.date > todayISO()) return "The date can't be in the future.";
+      if (!(v.interest >= 0)) return 'Enter the interest in RM, or leave it empty.';
+      if (!state.debts.some(d => d.id === debt.id)) return 'This debt was deleted.';
+      upsert(state.debtPayments, existing || { id: `debtpay-${uid()}` }, { debt: debt.id, ...v });
+      save(); render(); saved(`${rm(v.amount)} to ${debt.lender}`);
+    }, { onInput: () => {
+      const v = read(new FormData(sheetForm)), ok = v.amount > 0 && v.interest >= 0;
+      sheetForm.elements.namedItem('interest').placeholder = isISODate(v.date) ? interestUntil(before, debt.rate, v.date).toFixed(2) : '0.00';
+      $('#debtCalc').innerHTML = counts ? `<span>Balance before</span><b>${rm(before.balance)}</b><span>Interest</span><b>${v.interest >= 0 ? `+${rm(v.interest)}` : '–'}</b><span>Payment</span><b>${ok ? `−${rm(v.amount)}` : '–'}</b>
+        <span class="total">Balance after</span><b class="total">${ok ? rm(Math.max(0, before.balance + v.interest - v.amount)) : '–'}</b>` : `<span>Current balance</span><b>${rm(before.balance)}</b>`;
+    }, ...(existing ? { deleteAction: 'delete-debt-payment', deleteId: existing.id } : {}) });
   }
 
   /* ================= Bill split ================= */
@@ -4543,6 +4706,10 @@
       const m = migaSummary(trades, now.sell);
       rows.push(['Gold account current value', price.latest.day, a.name, `Indicative sell price RM ${now.sell.toFixed(2)}/g`, m.value.toFixed(2), '', m.value.toFixed(2), m.grams]);
     });
+    sortDebts(debtSummaries(), 'rate').forEach(d => {
+      rows.push(['Debt balance', todayISO(), DEBT_TYPES[d.type].label, `${d.lender}: ${Number(d.rate)}% a year, RM ${d.payment.toFixed(2)} a month, due on day ${d.day}`, d.balance.toFixed(2), '', d.balance.toFixed(2)]);
+      debtPaymentsOf(d.id).reverse().forEach(p => rows.push(['Debt payment', p.date, DEBT_TYPES[d.type].label, `${d.lender} (interest RM ${p.interest.toFixed(2)})`, p.amount.toFixed(2), '', p.amount.toFixed(2)]));
+    });
     // Budgets and the goal are plans, not money spent, so their amounts stay out of the amount columns.
     state.budgets.forEach(b => rows.push(['Monthly budget', '', catById(b.category).name, `Limit RM ${b.limit.toFixed(2)} a month`]));
     state.bills.forEach(b => rows.push(['Recurring bill', '', catById(b.category).name, `${b.name}: RM ${b.amount.toFixed(2)}, due on day ${b.day} of each month${b.reliefType ? `, tax relief: ${reliefName(b.reliefType)}` : ''}`]));
@@ -4594,7 +4761,7 @@
         // so it doesn't undo renames or other deletions.
         const accounts = Array.isArray(raw.accounts) ? next.accounts
           : next.accounts.filter(a => !accountById(a.id) && next.balances.some(b => b.account === a.id));
-        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.migaTrades, ...next.digitalAccounts, ...next.marital,
+        [...next.categories, ...accounts, ...next.expenses, ...next.gold, ...next.income, ...next.balances, ...next.crypto, ...next.coins, ...next.splits, ...next.prices, ...next.budgets, ...next.receipts, ...next.bills, ...next.billSkips, ...next.goldGoals, ...next.migaTrades, ...next.digitalAccounts, ...next.debts, ...next.debtPayments, ...next.marital,
           ...next.reliefs].forEach(x => { x.updatedAt = now; });
         if (next.cryptoValue) next.cryptoValue.updatedAt = now;
         if (raw.goldAccountName) next.goldAccountName.updatedAt = now;
@@ -4603,6 +4770,7 @@
       } else {
         if (!raw.settings) next.settings = state.settings;   // older backups have none
         if (!Array.isArray(raw.reliefs) && !Array.isArray(raw.taxYears)) Object.assign(next, { reliefs: state.reliefs, marital: state.marital });
+        if (!Array.isArray(raw.debts)) Object.assign(next, { debts: state.debts, debtPayments: state.debtPayments });
         if (!raw.goldAccountName) next.goldAccountName = state.goldAccountName;
         if (!Array.isArray(raw.migaTrades) && !Array.isArray(raw.goldAccounts)) Object.assign(next, { migaTrades: state.migaTrades, digitalAccounts: state.digitalAccounts });
         next.lastBackup = Math.max(next.lastBackup, state.lastBackup);
@@ -4634,10 +4802,15 @@
       case 'tab': go(el.dataset.view); break;
       case 'year-prev': ui.year--; ui.catFilter = null; render(); break;
       case 'year-next': ui.year++; ui.catFilter = null; render(); break;
-      case 'fab': ui.view === 'gold' ? openGoldSheet() : ui.view === 'summary' ? openIncomeSheet() : ui.view === 'split' ? openSplitSheet() : openExpenseSheet(); break;
+      case 'fab': ui.view === 'gold' ? openGoldSheet() : ui.view === 'summary' ? openIncomeSheet() : ui.view === 'debt' ? openDebtSheet() : ui.view === 'split' ? openSplitSheet() : openExpenseSheet(); break;
       case 'month-prev': shiftMonth(-1); break;
       case 'month-next': shiftMonth(1); break;
       case 'pick-month': ui.month = Number(el.dataset.month); render(); break;
+      case 'debt-sort':
+        ui.debtSort = el.value;
+        try { localStorage.setItem(DEBT_SORT_KEY, JSON.stringify(el.value)); } catch { /* lasts until the app closes */ }
+        render(); $(`[name="debtSort"][value="${el.value}"]`)?.focus({ preventScroll: true });
+        break;
       case 'metric': if (el.value in METRICS) { ui.metric = el.value; render(); } break;
       case 'add-income': openIncomeSheet(); break;
       case 'edit-income': { const x = state.income.find(v => v.id === id); if (x) openIncomeSheet(x); break; }
@@ -4696,6 +4869,27 @@
         if (confirm('Remove this gold goal?')) {
           state.goldGoals = state.goldGoals.filter(g => g.id !== id);
           tombstone(id); save(); sheet.close(); render(); toast('Gold goal removed');
+        }
+        break;
+      case 'add-debt': openDebtSheet(); break;
+      case 'edit-debt': { const d = state.debts.find(v => v.id === id); if (d) openDebtSheet(d); break; }
+      case 'pay-debt': { const d = state.debts.find(v => v.id === id); if (d) openDebtPaymentSheet(d); break; }
+      case 'edit-debt-payment': { const p = state.debtPayments.find(v => v.id === id), d = p && state.debts.find(v => v.id === p.debt); if (d) openDebtPaymentSheet(d, p); break; }
+      case 'toggle-debt': if (!ui.debtsOpen.delete(id)) ui.debtsOpen.add(id); render(); break;
+      case 'delete-debt': {
+        const d = state.debts.find(v => v.id === id), gone = debtPaymentsOf(id);
+        if (d && confirm(`Delete “${d.lender}”${gone.length ? ` and its ${gone.length} recorded ${gone.length === 1 ? 'payment' : 'payments'}` : ''}? This cannot be undone.`)) {
+          state.debts = state.debts.filter(v => v.id !== id);
+          state.debtPayments = state.debtPayments.filter(p => p.debt !== id);
+          [d, ...gone].forEach(x => tombstone(x.id));
+          save(); sheet.close(); render(); toast(`${d.lender} deleted`);
+        }
+        break;
+      }
+      case 'delete-debt-payment':
+        if (confirm('Delete this payment? If it lowered the balance, the balance goes back up.')) {
+          state.debtPayments = state.debtPayments.filter(p => p.id !== id);
+          tombstone(id); save(); sheet.close(); render(); toast('Payment deleted');
         }
         break;
       case 'add-gold-account': openGoldAccountSheet(); break;
@@ -4840,11 +5034,11 @@
       case 'sign-out': signOut(); break;
       case 'sync-now': syncNow(); break;
       case 'clear-all':
-        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, digital gold accounts, tax caps you changed, children, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
+        if (confirm(`Delete ALL expenses, gold purchases, income, account balances, crypto, bill splits, saved gold prices, budgets, recurring bills, gold goals, digital gold accounts, debts and their payments, tax caps you changed, children, receipt photos, custom accounts and custom categories${signedIn() ? ', here and in Google Drive' : ''}? This cannot be undone.\n\nTip: export a backup first.`)) {
           const now = Date.now();
           const deleted = { ...state.deleted };
           const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.id));
-          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.coins, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals, ...state.migaTrades, ...state.digitalAccounts,
+          [...state.expenses, ...state.gold, ...state.income, ...state.balances, ...state.crypto, ...state.coins, ...state.splits, ...state.prices, ...state.budgets, ...state.receipts, ...state.bills, ...state.billSkips, ...state.goldGoals, ...state.migaTrades, ...state.digitalAccounts, ...state.debts, ...state.debtPayments,
             ...state.marital, ...state.reliefs].forEach(x => { deleted[x.id] = now; });
           state.receipts.forEach(p => dropPhoto(p.id));
           state.categories.forEach(c => { if (!defaults.has(c.id)) deleted[c.id] = now; });
@@ -4959,7 +5153,7 @@
       if (localStorage.getItem(WELCOME_KEY)) return;
       localStorage.setItem(WELCOME_KEY, '1');
     } catch { return; }
-    if (signedIn() || [state.expenses, state.gold, state.income, state.balances, state.crypto, state.splits, state.bills].some(list => list.length)) return;
+    if (signedIn() || [state.expenses, state.gold, state.income, state.balances, state.crypto, state.splits, state.bills, state.debts].some(list => list.length)) return;
     const step = (no, action, title, text) => `<button type="button" class="step" data-action="${action}"><span class="no" aria-hidden="true">${no}</span><span><b>${title}</b><small>${text}</small></span></button>`;
     openSheet('Welcome', `<div class="welcome"><img src="icon.png?v=2" alt=""><h3>Gold &amp; Spend</h3><p class="note large">Three short steps to get started.</p></div>
       ${step(1, 'manual-expense', 'Add an expense', 'Type an amount and pick a category.')}
