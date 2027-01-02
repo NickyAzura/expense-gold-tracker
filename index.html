@@ -701,6 +701,13 @@
   };
   // Starting accounts. The user can rename, delete and add to them; the IDs never change.
   const DEFAULT_ACCOUNTS = [
+    { id: 'bank',       name: 'Bank',       type: 'bank' },
+    { id: 'ewallet',    name: 'E-wallet',   type: 'ewallet' },
+    { id: 'investment', name: 'Investment', type: 'investment' },
+    { id: 'cash',       name: 'Cash',       type: 'cash' },
+  ];
+  // The starting accounts before v2.22. Only for data saved before accounts were editable, whose balances use these IDs.
+  const OLD_ACCOUNTS = [
     { id: 'rhb',     name: 'RHB',          type: 'bank' },
     { id: 'maybank', name: 'Maybank',      type: 'bank' },
     { id: 'asb',     name: 'ASB',          type: 'bank' },
@@ -1329,10 +1336,10 @@
         createdAt: Number(x.createdAt) || 0, updatedAt: Number(x.updatedAt) || 0,
       }));
 
-    // Data saved before accounts were editable has no list, so it gets the starting accounts.
+    // Data saved before accounts were editable has no list, so it gets the ones the app had then.
     // An existing list is kept as it is, even if empty, so deleted accounts stay deleted.
     const accountMap = new Map();
-    for (const a of Array.isArray(raw.accounts) ? raw.accounts : base.accounts) {
+    for (const a of Array.isArray(raw.accounts) ? raw.accounts : OLD_ACCOUNTS) {
       if (!a || typeof a.id !== 'string' || !a.id || typeof a.name !== 'string' || !a.name.trim() || accountMap.has(a.id)) continue;
       accountMap.set(a.id, {
         id: a.id, name: a.name.trim().slice(0, 40), type: Object.hasOwn(ACCOUNT_TYPES, a.type) ? a.type : 'bank',
@@ -1546,6 +1553,10 @@
       if (!expenseIds.has(x.expenseId)) deleted[x.id] = Math.max(deleted[x.id] || 0, stamp(x), deleted[x.expenseId] || 0);
       return expenseIds.has(x.expenseId);
     });
+    const balances = pick(a.balances, b.balances);
+    // A new device's starting accounts aren't added to a list that doesn't have them, unless they've been used.
+    const unused = x => !stamp(x) && DEFAULT_ACCOUNTS.some(d => d.id === x.id) && !balances.some(v => v.account === x.id)
+      && ![a, b].every(s => s.accounts.some(v => v.id === x.id));
     const estimates = new Set([...a.crypto, ...b.crypto].filter(x => x.estimate).map(x => `${x.id} ${stamp(x)}`));
     const coinTags = new Map([...a.crypto, ...b.crypto].filter(x => x.coinId).map(x => [`${x.id} ${stamp(x)}`, { coinId: x.coinId, qty: x.qty }]));
     const tradeAccounts = new Map([...a.migaTrades, ...b.migaTrades].filter(x => x.account !== MAIN_GOLD).map(x => [`${x.id} ${stamp(x)}`, x.account]));
@@ -1557,9 +1568,9 @@
       // both copies are otherwise the same age, keep them.
       expenses: expenses.map(x => (!x.reliefType && tagged.has(`${x.id} ${stamp(x)}`) ? { ...x, taxRelief: true, reliefType: tagged.get(`${x.id} ${stamp(x)}`) } : x)),
       gold: pick(a.gold, b.gold),
-      accounts: pick(a.accounts, b.accounts),
+      accounts: pick(a.accounts, b.accounts).filter(x => !unused(x)),
       income: pick(a.income, b.income),
-      balances: pick(a.balances, b.balances),
+      balances,
       crypto: pick(a.crypto, b.crypto).map(x => (x.coinId ? x : { ...x, ...coinTags.get(`${x.id} ${stamp(x)}`) }))
         .map(x => (estimates.has(`${x.id} ${stamp(x)}`) ? { ...x, estimate: true } : x)),   // same for coins and quantities
       coins: pick(a.coins, b.coins),
@@ -2205,7 +2216,7 @@
       <div class="card btn-stack">
         <button type="button" class="btn danger" data-action="clear-all">Delete all data</button>
       </div>
-      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.21<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
+      <p class="note" style="text-align:center;margin:18px 0">Gold &amp; Spend · v2.22<br>${state.expenses.length} expenses · ${state.gold.length} gold purchases<br>${state.income.length} income · ${state.balances.length} account balances · ${state.crypto.length} crypto purchases<br>${state.splits.length} bill splits · ${state.prices.length} saved gold prices</p>`;
   }
 
   /* ================= Monthly summary ================= */
